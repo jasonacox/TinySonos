@@ -38,10 +38,18 @@ class TestTrackEndDetector:
         results = feed(d, ["PLAYING", "PAUSED_PLAYBACK", "STOPPED", "STOPPED", "STOPPED"])
         assert not any(results)
 
-    def test_transitioning_inside_stop_still_ends_song(self):
+    def test_transitioning_resets_pending_stop_confirmation(self):
         d = TrackEndDetector(confirm_polls=3)
-        results = feed(d, ["PLAYING", "STOPPED", "TRANSITIONING", "STOPPED", "STOPPED"])
-        assert results[-1] is True
+        results = feed(d, ["PLAYING", "STOPPED", "TRANSITIONING",
+                           "STOPPED", "STOPPED", "STOPPED"])
+        assert results == [False, False, False, False, False, True]
+
+    def test_explicit_command_reset_discards_pending_stop_samples(self):
+        d = TrackEndDetector(confirm_polls=3)
+        assert feed(d, ["PLAYING", "STOPPED", "STOPPED"]) == [False, False, False]
+        d.reset()
+        results = feed(d, ["STOPPED", "PLAYING", "STOPPED", "STOPPED", "STOPPED"])
+        assert results == [False, False, False, False, True]
 
     def test_next_song_can_end_too(self):
         d = TrackEndDetector(confirm_polls=2)

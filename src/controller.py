@@ -32,21 +32,32 @@ class TrackEndDetector:
         self.confirm_polls = confirm_polls
         self.last_state = None
         self.stopped_polls = 0
+        self._lock = threading.Lock()
+
+    def reset(self):
+        """Discard samples collected before an explicit playback command."""
+        with self._lock:
+            self.last_state = None
+            self.stopped_polls = 0
 
     def update(self, current_state):
         """Feed one polled state. Returns True once per confirmed song end."""
-        if current_state == "TRANSITIONING":
-            return False
-        if current_state == "STOPPED" and self.last_state == "PLAYING":
-            self.stopped_polls += 1
-            if self.stopped_polls >= self.confirm_polls:
+        with self._lock:
+            if current_state == "TRANSITIONING":
+                # Buffering interrupts the confirmation sequence, but the
+                # track is still the one that was playing.
                 self.stopped_polls = 0
-                self.last_state = "STOPPED"
-                return True
+                return False
+            if current_state == "STOPPED" and self.last_state == "PLAYING":
+                self.stopped_polls += 1
+                if self.stopped_polls >= self.confirm_polls:
+                    self.stopped_polls = 0
+                    self.last_state = "STOPPED"
+                    return True
+                return False
+            self.stopped_polls = 0
+            self.last_state = current_state
             return False
-        self.stopped_polls = 0
-        self.last_state = current_state
-        return False
 
 
 class PlaybackController:
@@ -89,6 +100,7 @@ class PlaybackController:
         self.running = False
         self.thread: Optional[threading.Thread] = None
         self.command_queue = CommandQueue()
+        self.track_end_detector = TrackEndDetector()
         
         # Read lock (for thread-safe reads from API handlers)
         self._read_lock = threading.RLock()
@@ -251,6 +263,7 @@ class PlaybackController:
         
         # Play it
         try:
+            self.track_end_detector.reset()
             # Stop current playback first to ensure clean transition
             try:
                 self.sonos.stop()
@@ -279,6 +292,7 @@ class PlaybackController:
             return
         
         try:
+            self.track_end_detector.reset()
             # Replay current song
             self.sonos.play_uri(self.playing['path'])
             self.state = "PLAYING"
@@ -289,6 +303,7 @@ class PlaybackController:
     def _handle_play(self):
         """Resume playback"""
         try:
+            self.track_end_detector.reset()
             self.sonos.play()
             self.state = "PLAYING"
             self._notify_state_changed()
@@ -298,6 +313,7 @@ class PlaybackController:
     def _handle_pause(self):
         """Pause playback"""
         try:
+            self.track_end_detector.reset()
             self.sonos.pause()
             self.state = "PAUSED"
             self._notify_state_changed()
@@ -307,6 +323,7 @@ class PlaybackController:
     def _handle_stop(self):
         """Stop playback"""
         try:
+            self.track_end_detector.reset()
             self.sonos.stop()
             self.state = "STOPPED"
             self._notify_state_changed()
@@ -322,7 +339,7 @@ class PlaybackController:
         HYPER-AGGRESSIVE MODE: If we have songs in queue and nothing is playing from us,
         we take over immediately - stopping any external sources (Alexa, Apple Music, etc).
         """
-        detector = TrackEndDetector()
+        detector = self.track_end_detector
 
         while self.running:
             try:
