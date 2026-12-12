@@ -245,6 +245,27 @@ class PlaybackController:
     # PLAYBACK CONTROL HANDLERS
     # ========================================================================
     
+    def _sync_external_transport(self, current_state):
+        """
+        Mirror externally-made pause/resume into controller state.
+
+        A pause made in the Sonos app or via Alexa is respected, but before
+        this it left self.state at "PLAYING": /state reported playing, so the
+        web UI's playtoggle() sent /pause and needed two clicks to resume.
+        Now the first toggle sends /play. An external resume flips us back so
+        the UI shows the truth. Only applies while we are managing a track;
+        external sources are handled by the takeover branches.
+        """
+        if not self.playing:
+            return
+        if current_state == "PAUSED_PLAYBACK" and self.state == "PLAYING":
+            self.state = "PAUSED"
+            self.track_end_detector.reset()
+            self._notify_state_changed()
+        elif current_state == "PLAYING" and self.state == "PAUSED":
+            self.state = "PLAYING"
+            self._notify_state_changed()
+
     def _handle_next(self):
         """
         Play next song from queue.
@@ -343,14 +364,20 @@ class PlaybackController:
 
         while self.running:
             try:
-                # AGGRESSIVE: If we have songs in queue, we take control
-                if self.musicqueue:
+                # AGGRESSIVE: If we manage a track, keep polling even when the
+                # pending queue is empty (the last queued song). Otherwise the
+                # detector never sees that song end, and self.playing stays
+                # stale, blocking auto-start when songs are added later.
+                if self.musicqueue or self.playing:
                     try:
                         # Get current Sonos state
                         transport_info = self.sonos.get_current_transport_info()
                         current_state = transport_info['current_transport_state']
                         # Update every poll so the detector always sees the real state
                         song_ended = detector.update(current_state)
+                        # Mirror external pause/resume into our state so /state
+                        # and the web UI's playtoggle() match Sonos
+                        self._sync_external_transport(current_state)
                         
                         # Check if we're managing the current playback
                         # If queue has songs but we're not playing, TAKE OVER

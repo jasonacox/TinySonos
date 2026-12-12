@@ -511,6 +511,66 @@ class TestStatistics:
         assert stats['songs_played'] == 2
 
 
+class TestExternalTransportSync:
+    """Copilot review round 2: external pause must reach /state, and the
+    monitor must keep polling while a managed track exists even when the
+    pending queue is empty."""
+
+    def _start_single_song(self, controller, mock_sonos):
+        # Queue exactly one song so that after NEXT the pending queue is empty
+        # while a managed track is playing (the 'last queued song' case).
+        controller.musicqueue.extend([
+            {'title': 'Song 1', 'path': 'http://test/1.mp3'}
+        ])
+        controller.command_queue.put(Command(CommandType.NEXT))
+        # Cancel the mock's 0.5 s auto-stop so playback stays PLAYING and the
+        # test drives transport state deterministically.
+        mock_sonos._stop_playback.set()
+        # Wait until the monitor has actually polled the PLAYING state.
+        deadline = time.time() + 3
+        while time.time() < deadline and controller.track_end_detector.last_state != "PLAYING":
+            time.sleep(0.1)
+        assert controller.playing
+        assert controller.musicqueue == []
+        assert controller.track_end_detector.last_state == "PLAYING"
+
+    def test_external_pause_mirrored_into_state(self, controller, mock_sonos):
+        """A pause made in the Sonos app flips /state to PAUSED so the web
+        UI's playtoggle() sends /play on the first click."""
+        self._start_single_song(controller, mock_sonos)
+        assert controller.get_state()['state'] == "PLAYING"
+
+        mock_sonos.state = "PAUSED_PLAYBACK"
+        deadline = time.time() + 3
+        while time.time() < deadline and controller.get_state()['state'] != "PAUSED":
+            time.sleep(0.1)
+        assert controller.get_state()['state'] == "PAUSED"
+
+    def test_external_resume_mirrored_into_state(self, controller, mock_sonos):
+        """An external resume flips /state back to PLAYING."""
+        self._start_single_song(controller, mock_sonos)
+        mock_sonos.state = "PAUSED_PLAYBACK"
+        deadline = time.time() + 3
+        while time.time() < deadline and controller.get_state()['state'] != "PAUSED":
+            time.sleep(0.1)
+        mock_sonos.state = "PLAYING"
+        deadline = time.time() + 3
+        while time.time() < deadline and controller.get_state()['state'] != "PLAYING":
+            time.sleep(0.1)
+        assert controller.get_state()['state'] == "PLAYING"
+
+    def test_last_queued_song_end_clears_playing(self, controller, mock_sonos):
+        """With an empty pending queue, the monitor still sees the managed
+        song end and clears self.playing, so playback is not stuck when songs
+        are added later."""
+        self._start_single_song(controller, mock_sonos)
+        mock_sonos.state = "STOPPED"
+        deadline = time.time() + 5
+        while time.time() < deadline and controller.playing:
+            time.sleep(0.1)
+        assert controller.playing == {}
+
+
 class TestErrorHandling:
     """Test error handling"""
     
