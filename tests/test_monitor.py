@@ -383,16 +383,31 @@ def test_cleared_songs_do_not_come_back(controller, sonos):
 
 
 @pytest.mark.parametrize('command', [CommandType.PAUSE, CommandType.STOP])
-def test_failed_command_keeps_state_while_a_song_plays(controller, sonos, command):
-    """A network blip during Pause or Stop leaves the song playing, so the next one must follow"""
+def test_lost_pause_or_stop_is_sent_again(controller, sonos, command):
+    """Pause or Stop lost in a network blip is sent again, and nothing starts by itself"""
     play(controller, sonos, 'AB')
-    sonos.error = UNREACHABLE
+    offline(sonos)
     send(controller, command)
-    sonos.error = None
-    assert controller.state == "PLAYING"
+    expected = controller.state
+    assert expected != "PLAYING"
+    offline(sonos, False)
+    assert sonos.state == "PLAYING"
+    wait_for(lambda: sonos.state in ("STOPPED", "PAUSED_PLAYBACK"))
+    time.sleep(SETTLE)
+    assert (controller.state, title(controller)) == (expected, 'A')
+
+
+def test_resent_pause_does_not_undo_a_resume(controller, sonos):
+    play(controller, sonos, 'AB')
+    offline(sonos)
+    send(controller, CommandType.PAUSE)
+    offline(sonos, False)
+    wait_for(lambda: sonos.state == "PAUSED_PLAYBACK")
     seen_poll(sonos)
-    sonos.state = "STOPPED"
-    wait_for(lambda: title(controller) == 'B')
+    sonos.state = "PLAYING"  # From the Sonos app
+    wait_for(lambda: controller.state == "PLAYING")
+    time.sleep(SETTLE)
+    assert sonos.state == "PLAYING"
 
 
 def test_pause_just_after_recovery_is_respected(controller, sonos):
@@ -422,6 +437,20 @@ def test_next_song_follows_without_a_gap(controller, sonos):
     wait_for(lambda: sonos.state == "PLAYING")
     assert time.monotonic() - ended < 0.2
     assert sonos.get_call_count('stop') == 0
+
+
+def test_slow_start_is_not_a_failure(controller, sonos):
+    """Sonos can take the command, time out on the answer, and play"""
+    play(controller, sonos, 'ABC')
+    real_play_uri = sonos.play_uri
+
+    def play_uri(uri):
+        real_play_uri(uri)
+        raise requests.exceptions.ReadTimeout("slow")
+    sonos.play_uri = play_uri
+    send(controller, CommandType.NEXT)
+    time.sleep(SETTLE)
+    assert (title(controller), queued(controller)) == ('B', ['C'])
 
 
 def test_stop_in_the_middle_of_a_song_is_confirmed(controller, sonos):

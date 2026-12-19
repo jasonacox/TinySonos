@@ -145,10 +145,10 @@ class PlaybackController:
         
         # Written by other threads, read by the controller
         self._fetches = deque(maxlen=100)  # (path, time) of files requested from the media server
+        self._unconfirmed: Optional[CommandType] = None  # Pause or stop that may not have arrived
         self._position: Optional[str] = None  # Last position seen in the current song
 
-        # Changes when the user picks another zone, so plans for the old one are dropped
-        self._zone_id = 0
+        self._keeper = zone.ZoneKeeper()
         self._zone_wake = threading.Event()
         self._stopping = threading.Event()
 
@@ -253,9 +253,9 @@ class PlaybackController:
             elif cmd.type == CommandType.PLAY:
                 self._handle_play()
             elif cmd.type == CommandType.PAUSE:
-                self._handle_pause()
+                self._handle_pause(cmd.data)
             elif cmd.type == CommandType.STOP:
-                self._handle_stop()
+                self._handle_stop(cmd.data)
             elif cmd.type == CommandType.ADD_ALBUM:
                 self._handle_add_album(cmd.data)
             elif cmd.type == CommandType.ADD_SONG:
@@ -317,7 +317,8 @@ class PlaybackController:
         This is the core jukebox functionality.
 
         Args:
-            stop_first: Stop what is playing now; not needed after a song has ended
+            stop_first: Check who leads the zone and stop what is playing now;
+                not needed when a song has just reached its end
         """
         if not self.musicqueue:
             log.info("Next: Queue empty")
@@ -329,6 +330,7 @@ class PlaybackController:
         while self.musicqueue:
             song = self.musicqueue.pop(0)
             try:
+                self._reach_leader(follow=stop_first)
                 if stop_first:
                     self._stop_before_next()
                 self._play_song(song)
@@ -370,7 +372,35 @@ class PlaybackController:
         """Send a song to Sonos."""
         self._attempt_at = time.monotonic()
         self._position = None
-        self.sonos.play_uri(song['path'])
+        self._unconfirmed = None
+        try:
+            self.sonos.play_uri(song['path'])
+        except requests.exceptions.ReadTimeout:
+            # Sonos got the command but is slow; the monitor sees whether it plays
+            log.warning(f"Sonos is slow to start {song.get('title', 'Unknown')}")
+
+    def _reach_leader(self, follow: bool = True):
+        """
+        Make sure that playback commands go to the speaker that leads the zone
+        now; someone may have moved the previous one to another group.
+
+        Raises:
+            ConnectionError: If it does not answer (SoCo itself would block for 20 s)
+        """
+        if not zone.reachable(self.sonos):
+            raise requests.exceptions.ConnectionError(f"{self.sonos.ip_address} does not answer")
+        if follow:
+            playing = self.playing
+            self._use_speaker(self._keeper.leader(self.sonos, lambda s: self._plays(s, playing)))
+
+    def _use_speaker(self, speaker):
+        """Control the zone through this speaker from now on."""
+        if speaker is self.sonos:
+            return
+        log.info(f"Zone: now led by {speaker.ip_address}")
+        self.sonos = speaker
+        if self.on_zone_changed:
+            self.on_zone_changed(speaker)
 
     def _queue_finished(self):
         """Nothing is left to play."""
@@ -459,6 +489,7 @@ class PlaybackController:
         
         try:
             # Replay current song
+            self._reach_leader()
             self._play_song(song)
             self.playing = song
             self.state = "PLAYING"
@@ -473,6 +504,8 @@ class PlaybackController:
             self._handle_next()
             return
         try:
+            self._reach_leader()
+            self._unconfirmed = None
             self.sonos.play()
             if not self.playing and self._is_our_track(self.sonos, self._finished):
                 self.playing = self._finished  # Replaying the last song
@@ -482,33 +515,37 @@ class PlaybackController:
         except Exception as e:
             log.error(f"Error resuming playback: {e}")
     
-    @changes_transport
-    def _handle_pause(self):
+    def _handle_pause(self, data: Optional[Dict] = None):
         """Pause playback"""
-        try:
-            self.sonos.pause()
-            self.state = "PAUSED"
-            self._notify_state_changed()
-        except Exception as e:
-            log.error(f"Error pausing playback: {e}")
-            if not self.playing:
-                # Waiting for the speaker: do not start playing when it comes back
-                self.state = "PAUSED"
-                self._notify_state_changed()
+        self._halt(CommandType.PAUSE, "PAUSED", data)
     
-    @changes_transport
-    def _handle_stop(self):
+    def _handle_stop(self, data: Optional[Dict] = None):
         """Stop playback"""
+        self._halt(CommandType.STOP, "STOPPED", data)
+
+    def _halt(self, command: CommandType, state: str, data: Optional[Dict]):
+        """
+        Pause or stop. The new state counts even if the speaker did not get the
+        command, so nothing starts by itself; the monitor sends it again if our
+        song turns out to be still playing.
+        """
+        if not self._is_stale(data):
+            self._send_halt(command, state)
+
+    @changes_transport
+    def _send_halt(self, command: CommandType, state: str):
+        self._unconfirmed = None
         try:
-            self.sonos.stop()
-            self.state = "STOPPED"
-            self._notify_state_changed()
+            self._reach_leader()
+            if command == CommandType.PAUSE:
+                self.sonos.pause()
+            else:
+                self.sonos.stop()
         except Exception as e:
-            log.error(f"Error stopping playback: {e}")
-            if not self.playing:
-                # Waiting for the speaker: do not start playing when it comes back
-                self.state = "STOPPED"
-                self._notify_state_changed()
+            log.error(f"Error sending {command.value}: {e}")
+            self._unconfirmed = command
+        self.state = state
+        self._notify_state_changed()
     
     @staticmethod
     def _is_our_track(speaker, playing: Dict, track: Optional[Dict] = None) -> bool:
@@ -520,22 +557,20 @@ class PlaybackController:
 
     def _watch_zone(self):
         """Keep the zone playing: check its speakers and send plans to the controller thread."""
-        keeper = zone.ZoneKeeper()
-        zone_id = self._zone_id
         while self.running:
             playing, sonos = self.playing, self.sonos
-            if zone_id != self._zone_id:
-                zone_id = self._zone_id
-                keeper.reset()
-            if self.state == "PLAYING" and (playing or self.musicqueue):
+            if self.state == "STOPPED":
+                self._keeper.reset()  # What happens to the speakers now is not our business
+            elif playing or self.musicqueue:
                 try:
-                    plan = keeper.check(sonos, lambda speaker: self._plays(speaker, playing))
+                    plan = self._keeper.check(lambda: self.sonos,
+                                              lambda speaker: self._plays(speaker, playing))
                     if plan:
-                        self.command_queue.put(Command(CommandType._ZONE_PLAN, data={
-                            'plan': plan, 'sonos': sonos, 'zone_id': zone_id}))
+                        self.command_queue.put(Command(CommandType._ZONE_PLAN,
+                                                       data={'plan': plan, 'sonos': sonos}))
                 except Exception as e:
                     log.debug(f"Zone check failed: {e}")
-            if keeper.dead_checks:
+            if self._keeper.dead_checks:
                 # Is the coordinator really gone? Look again soon, but give it time to return
                 self._stopping.wait(self.ZONE_INTERVAL * 0.4)
             else:
@@ -547,10 +582,22 @@ class PlaybackController:
         state = speaker.get_current_transport_info()['current_transport_state']
         return state in ("PLAYING", "TRANSITIONING") and self._is_our_track(speaker, playing)
 
+    def _plays_safely(self, speaker, playing: Dict) -> bool:
+        """Like _plays, but False if the speaker does not answer."""
+        try:
+            return zone.reachable(speaker) and self._plays(speaker, playing)
+        except Exception as e:
+            log.debug(f"Error checking {speaker.ip_address}: {e}")
+            return False
+
     def _handle_zone_plan(self, data: Dict):
         """Carry out a plan from the zone keeper"""
         plan = data['plan']
-        if data['zone_id'] != self._zone_id or data['sonos'] is not self.sonos or self.state != "PLAYING":
+        if data['sonos'] is not self.sonos or self.state == "STOPPED":
+            return
+        if self.state == "PAUSED":
+            if plan.coordinator and not plan.detach:
+                self._use_speaker(plan.coordinator)  # Others are added when playback goes on
             return
         if plan.coordinator is None:
             log.warning("All speakers were moved to other groups, stopping and keeping the queue")
@@ -564,20 +611,17 @@ class PlaybackController:
         for speaker in plan.join:
             try:
                 speaker.join(self.sonos, timeout=5)
-                log.info(f"Zone: added {speaker.player_name} again")
+                log.info(f"Zone: added {speaker.ip_address} again")
             except Exception as e:
-                log.info(f"Zone: could not add {speaker.player_name} yet: {e}")
+                log.info(f"Zone: could not add {speaker.ip_address} yet: {e}")
 
     @changes_transport
     def _move_to(self, coordinator, detach: bool):
         """Go on with another speaker of the zone, continuing the current song if it stopped."""
-        log.warning(f"Zone: {coordinator.player_name} takes over from {self.sonos.player_name}")
         try:
             if detach:
                 coordinator.unjoin(timeout=5)
-            self.sonos = coordinator
-            if self.on_zone_changed:
-                self.on_zone_changed(coordinator)
+            self._use_speaker(coordinator)
             if self.playing and not self._plays(coordinator, self.playing):
                 position = self._position
                 self._play_song(self.playing)
@@ -587,7 +631,7 @@ class PlaybackController:
             log.warning(f"Speaker not available, waiting for one: {e}")
             self._wait([self.playing] if self.playing else [], delay=1)
         except Exception as e:
-            log.error(f"Error moving to {coordinator.player_name}: {e}")
+            log.error(f"Error moving to {coordinator.ip_address}: {e}")
 
     def _monitor_playback(self):
         """
@@ -663,6 +707,14 @@ class PlaybackController:
         at_end = detector.remaining is not None and detector.remaining <= self.NEAR_END
         song_ended = detector.update(current_state, at_end)
 
+        if self._unconfirmed and state != "PLAYING":
+            if current_state not in ("PLAYING", "TRANSITIONING"):
+                self._unconfirmed = None
+            elif self._is_our_track(sonos, playing, track):
+                log.info(f"Playback monitor: Still playing, sending {self._unconfirmed.value} again")
+                self.command_queue.put(Command(self._unconfirmed, data={'epoch': epoch}))
+                return False
+
         if pause_or_resume:
             # Paused or resumed from the Sonos app or Alexa: respect it and show it in the UI
             log.info(f"Playback monitor: {pause_or_resume} from outside TinySonos")
@@ -680,7 +732,8 @@ class PlaybackController:
         else:
             return at_end
         self.command_queue.put(Command(CommandType._TRACK_ENDED,
-                                       data={'epoch': epoch, 'started': started}))
+                                       data={'epoch': epoch, 'started': started,
+                                             'at_end': bool(song_ended and at_end)}))
         return False
 
     def _handle_track_ended(self, data: Optional[Dict] = None):
@@ -701,7 +754,16 @@ class PlaybackController:
             log.info(f"Track ended but state is {self.state}, not auto-playing (user requested stop/pause)")
             return
         
-        stop_first = not self.playing  # Something else may be playing
+        # A stop in the middle of a song can mean that the leader was moved away
+        # while the others play on, and without a song something else may be playing
+        stop_first = not (self.playing and data and data.get('at_end'))
+        if stop_first and self.playing:
+            try:
+                self._reach_leader()
+            except Exception as e:
+                log.debug(f"Error looking for the zone's leader: {e}")
+            if self._plays_safely(self.sonos, self.playing):
+                return  # The others are still playing this song
         if self.playing:
             if data and not data.get('started', True):
                 log.error(f"{self.playing.get('title', 'Unknown')} did not start playing")
@@ -841,8 +903,10 @@ class PlaybackController:
         if zone_ip:
             try:
                 import soco
-                self.sonos = soco.SoCo(zone_ip).group.coordinator
-                self._zone_id += 1
+                speaker = soco.SoCo(zone_ip).group.coordinator
+                with self._keeper.lock:  # Not in the middle of a check of the old zone
+                    self.sonos = speaker
+                    self._keeper.reset()
                 log.info(f"Switched to zone: {zone_ip}")
             except Exception as e:
                 log.error(f"Error switching zone: {e}")

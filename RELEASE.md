@@ -94,6 +94,7 @@
 ### 🐛 Bug Fixes
 - The queue is no longer used up while a speaker or the media server is unreachable.
 - Play starts the queue when no song is loaded.
+- Pause and Stop are respected when the speaker does not get them: nothing starts by itself, and they are sent again.
 
 ---
 

@@ -76,8 +76,7 @@ class MockSonos:
         self.uid = "test_uid"
         
         self.online = True  # See reachable() in conftest.py
-        self.is_visible = True
-        self.boot_seqnum = 1
+        self._boot_seqnum = 1
         self.zone_group_state = SimpleNamespace(clear_cache=lambda: None)
 
         # Playback state
@@ -137,6 +136,10 @@ class MockSonos:
     @property
     def all_groups(self):
         return {self.group}
+
+    @property
+    def visible_zones(self):
+        return {speaker for group in self.all_groups for speaker in group.members}
 
     def seek(self, position: str):
         self.call_log.append(('seek', position))

@@ -9,6 +9,7 @@ sys.path.insert(0, '/Users/jason/Code/TinySonos')
 
 from src.controller import PlaybackController
 from src.commands import Command, CommandType
+import tests.conftest  # noqa: F401  (no network, also when run as a script)
 from tests.mock_sonos import MockSonos
 
 print("=" * 70)

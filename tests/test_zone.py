@@ -10,10 +10,11 @@ from soco.exceptions import SoCoSlaveException
 
 from src.commands import CommandType
 from src.controller import PlaybackController
+from src.zone import ZoneKeeper
 from tests.mock_sonos import MockSonos
 from tests.test_monitor import POLL, play, queued, send, title, wait_for
 
-SETTLE = POLL * 30  # Several zone checks
+SETTLE = POLL * 35  # Several zone checks
 
 
 class Group:
@@ -77,6 +78,10 @@ class Speaker(MockSonos):
         self.check()
         super().play_uri(uri)
 
+    def pause(self):
+        self.check()
+        super().pause()
+
     def get_current_transport_info(self):
         self.check(False)
         return super().get_current_transport_info()
@@ -99,7 +104,7 @@ def house():
 def controller(house):
     ctrl = PlaybackController(house[0], {}, {}, "test", 1, "/test")
     ctrl.POLL_INTERVAL = POLL
-    ctrl.ZONE_INTERVAL = POLL * 2
+    ctrl.ZONE_INTERVAL = POLL * 10  # As in production
     ctrl.start()
     play(ctrl, house[0], 'ABC')
     time.sleep(SETTLE)  # The zone is known
@@ -140,7 +145,7 @@ def test_missing_speaker_returns(controller, house, rebooted):
     b.leave()
     b.groups.append(Group(b, [b]))
     if rebooted:  # Back before any check noticed that it was away
-        b.boot_seqnum += 1
+        b._boot_seqnum += 1
     assert a.state == "PLAYING"
     b.online = True
     wait_for(lambda: members(a) == {'a', 'b', 'c'})
@@ -203,9 +208,13 @@ def test_leader_joins_another_group_rest_goes_on(controller, house):
     assert members(d) == {'a', 'd'}
 
 
+@pytest.mark.parametrize('stopped', [False, True])
 @pytest.mark.parametrize('falls_apart', [False, True])
-def test_leader_disappears_and_returns(controller, house, falls_apart):
-    """Another speaker continues the same song where it was, and a is added later"""
+def test_leader_disappears_and_returns(controller, house, falls_apart, stopped):
+    """
+    Another speaker continues the same song where it was, and a is added later,
+    also if it is still playing our song by itself
+    """
     a, b, c, d = house
     if falls_apart:
         for speaker in (b, c):
@@ -218,7 +227,8 @@ def test_leader_disappears_and_returns(controller, house, falls_apart):
     assert ('seek', '0:01:00') in leader.call_log
     assert queued(controller) == ['B', 'C']
 
-    a.state = "STOPPED"
+    if stopped:
+        a.state = "STOPPED"
     if a in leader.group.members or len(a.group.members) > 1:
         a.leave()
         a.groups.append(Group(a, [a]))
@@ -229,9 +239,8 @@ def test_leader_disappears_and_returns(controller, house, falls_apart):
 
 def test_short_glitch_of_the_leader_changes_nothing(controller, house):
     a, b, c, d = house
-    controller.ZONE_INTERVAL = 1
     a.online = False
-    time.sleep(POLL * 10)  # The monitor notices many times
+    time.sleep(POLL * 6)  # The monitor notices many times
     a.online = True
     time.sleep(SETTLE)
     assert controller.sonos is a
@@ -265,3 +274,112 @@ def test_paused_zone_is_not_touched(controller, house):
     time.sleep(SETTLE)
     assert controller.sonos is a
     assert b.state == "STOPPED"
+
+
+@pytest.mark.parametrize('phase', range(5))
+def test_song_never_follows_a_leader_that_was_moved(controller, house, phase):
+    """Whenever it happens between two zone checks"""
+    a, b, c, d = house
+    time.sleep(controller.ZONE_INTERVAL * phase / 5)
+    a.unjoin()
+    time.sleep(SETTLE)
+    assert controller.sonos is b
+    assert (title(controller), b.state, a.state) == ('A', "PLAYING", "STOPPED")
+    assert members(b) == {'b', 'c'}
+
+
+@pytest.mark.parametrize('command, state, song', [(CommandType.NEXT, "PLAYING", 'B'),
+                                                  (CommandType.STOP, "STOPPED", 'A'),
+                                                  (CommandType.PAUSE, "PAUSED_PLAYBACK", 'A')])
+def test_commands_reach_the_zone_right_after_its_leader_was_moved(controller, house, command, state, song):
+    a, b, c, d = house
+    controller.ZONE_INTERVAL = 60
+    time.sleep(SETTLE)
+    a.unjoin()
+    send(controller, command)
+    assert (b.state, title(controller)) == (state, song)
+    assert a.state == "STOPPED"
+
+
+@pytest.mark.parametrize('command', [CommandType.STOP, CommandType.PAUSE])
+def test_stop_while_the_leader_is_gone_is_respected(controller, house, command):
+    a, b, c, d = house
+    a.online = False
+    send(controller, command)
+    time.sleep(SETTLE)
+    assert controller.state != "PLAYING"
+    assert all(s.get_call_count('play_uri') == 0 for s in (b, c))
+
+
+def test_play_after_the_leader_was_moved_while_paused(controller, house):
+    a, b, c, d = house
+    send(controller, CommandType.PAUSE)
+    a.join(d)
+    time.sleep(SETTLE)
+    send(controller, CommandType.PLAY)
+    assert (controller.sonos, b.state, controller.state) == (b, "PLAYING", "PLAYING")
+
+
+def test_zone_is_forgotten_when_stopped(controller, house):
+    """Who was ungrouped while we were stopped stays ungrouped, also after a reboot"""
+    a, b, c, d = house
+    send(controller, CommandType.STOP)
+    time.sleep(SETTLE)
+    b.unjoin()
+    b._boot_seqnum += 1
+    send(controller, CommandType.PLAY)
+    time.sleep(SETTLE)
+    assert members(a) == {'a', 'c'}
+
+
+def test_unrelated_dead_speaker_does_not_matter(controller, house):
+    a, b, c, d = house
+    d.online = False
+    test_missing_speaker_returns(controller, house, rebooted=False)
+
+
+# The keeper by itself
+
+def plays_ours(speaker):
+    return speaker.state == "PLAYING" and speaker.current_uri == 'ours'
+
+
+@pytest.fixture
+def keeper(house):
+    house[0].state, house[0].current_uri = "PLAYING", 'ours'
+    keeper = ZoneKeeper()
+    assert keeper.check(lambda: house[0], plays_ours) is None
+    return keeper
+
+
+def test_group_that_falls_apart_in_a_glitch_is_restored(keeper, house):
+    a, b, c, d = house
+    a.online = False
+    assert keeper.check(lambda: a, plays_ours) is None
+    b.unjoin()
+    c.unjoin()
+    a.online = True
+    assert set(keeper.check(lambda: a, plays_ours).join) == {b, c}
+
+
+def test_speaker_playing_something_else_never_takes_over(keeper, house):
+    a, b, c, d = house
+    b.unjoin()
+    c.join(b)
+    b.state, b.current_uri = "PLAYING", 'spotify'
+    for waiting in (lambda speaker: False, plays_ours):
+        plan = keeper.check(lambda: a, waiting)
+        assert plan is None or plan.coordinator is a
+    a.online = False
+    for _ in range(5):
+        assert keeper.check(lambda: a, plays_ours) is None
+
+
+def test_speaker_returns_with_a_new_address(keeper, house):
+    a, b, c, d = house
+    b.online = False
+    keeper.check(lambda: a, plays_ours)
+    b.leave()
+    again = Speaker('b', a.groups)
+    again.groups.append(Group(again, [again]))
+    assert keeper.check(lambda: a, plays_ours).join == [again]
