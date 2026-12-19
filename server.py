@@ -42,7 +42,7 @@ from queue import Empty
 from soco.events import event_listener
 import soco # type: ignore
 
-BUILD = "0.1.0"  # Major release: Command-queue architecture with hyper-aggressive playback controller
+BUILD = "0.1.1"  # Fix: songs cut off mid-play by Sonos transport blips
 
 # Defaults
 APIPORT = 8001

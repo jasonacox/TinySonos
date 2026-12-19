@@ -83,7 +83,16 @@
 
 ---
 
-## v0.1.0 - Hyper-Aggressive Playback Controller (Current)
+## v0.1.1 - No More Songs Cut Off Mid-Play (Current)
+
+### 🐛 Bug Fixes
+- **Songs no longer end abruptly**: the playback monitor treated any PLAYING → not-PLAYING change as "song ended" and started the next song. A brief `TRANSITIONING` (buffering) or a momentary `STOPPED` blip cut songs off partway through.
+  - New `TrackEndDetector` in `src/controller.py`: a song has ended only when Sonos stays `STOPPED` for 3 consecutive polls (~1.5 s)
+  - `TRANSITIONING` is ignored
+  - A pause from the Sonos app or Alexa is respected instead of skipping to the next song
+- Added `tests/test_track_end_detector.py`
+
+## v0.1.0 - Hyper-Aggressive Playback Controller
 
 This is a **major release** that introduces a revolutionary hyper-aggressive playback controller. The new architecture eliminates race conditions and ensures seamless, continuous music playback without the skipping issues that plague native Sonos.
 

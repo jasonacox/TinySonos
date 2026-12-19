@@ -16,6 +16,50 @@ from .commands import Command, CommandType, CommandQueue
 log = logging.getLogger(__name__)
 
 
+class TrackEndDetector:
+    """
+    Decide when a song has really ended from polled Sonos transport states.
+
+    Sonos briefly reports TRANSITIONING while it buffers and can blip to
+    STOPPED on a network hiccup. Treating every PLAYING -> not-PLAYING change
+    as "song ended" cut songs off mid-play. A song has ended only when Sonos
+    stays STOPPED for confirm_polls consecutive polls. TRANSITIONING is
+    ignored, and a pause made outside TinySonos (Sonos app, Alexa) is
+    respected instead of skipping to the next song.
+    """
+
+    def __init__(self, confirm_polls=3):
+        self.confirm_polls = confirm_polls
+        self.last_state = None
+        self.stopped_polls = 0
+        self._lock = threading.Lock()
+
+    def reset(self):
+        """Discard samples collected before an explicit playback command."""
+        with self._lock:
+            self.last_state = None
+            self.stopped_polls = 0
+
+    def update(self, current_state):
+        """Feed one polled state. Returns True once per confirmed song end."""
+        with self._lock:
+            if current_state == "TRANSITIONING":
+                # Buffering interrupts the confirmation sequence, but the
+                # track is still the one that was playing.
+                self.stopped_polls = 0
+                return False
+            if current_state == "STOPPED" and self.last_state == "PLAYING":
+                self.stopped_polls += 1
+                if self.stopped_polls >= self.confirm_polls:
+                    self.stopped_polls = 0
+                    self.last_state = "STOPPED"
+                    return True
+                return False
+            self.stopped_polls = 0
+            self.last_state = current_state
+            return False
+
+
 class PlaybackController:
     """
     Single-threaded controller that manages all playback state.
@@ -56,6 +100,7 @@ class PlaybackController:
         self.running = False
         self.thread: Optional[threading.Thread] = None
         self.command_queue = CommandQueue()
+        self.track_end_detector = TrackEndDetector()
         
         # Read lock (for thread-safe reads from API handlers)
         self._read_lock = threading.RLock()
@@ -200,6 +245,27 @@ class PlaybackController:
     # PLAYBACK CONTROL HANDLERS
     # ========================================================================
     
+    def _sync_external_transport(self, current_state):
+        """
+        Mirror externally-made pause/resume into controller state.
+
+        A pause made in the Sonos app or via Alexa is respected, but before
+        this it left self.state at "PLAYING": /state reported playing, so the
+        web UI's playtoggle() sent /pause and needed two clicks to resume.
+        Now the first toggle sends /play. An external resume flips us back so
+        the UI shows the truth. Only applies while we are managing a track;
+        external sources are handled by the takeover branches.
+        """
+        if not self.playing:
+            return
+        if current_state == "PAUSED_PLAYBACK" and self.state == "PLAYING":
+            self.state = "PAUSED"
+            self.track_end_detector.reset()
+            self._notify_state_changed()
+        elif current_state == "PLAYING" and self.state == "PAUSED":
+            self.state = "PLAYING"
+            self._notify_state_changed()
+
     def _handle_next(self):
         """
         Play next song from queue.
@@ -218,6 +284,7 @@ class PlaybackController:
         
         # Play it
         try:
+            self.track_end_detector.reset()
             # Stop current playback first to ensure clean transition
             try:
                 self.sonos.stop()
@@ -246,6 +313,7 @@ class PlaybackController:
             return
         
         try:
+            self.track_end_detector.reset()
             # Replay current song
             self.sonos.play_uri(self.playing['path'])
             self.state = "PLAYING"
@@ -256,6 +324,7 @@ class PlaybackController:
     def _handle_play(self):
         """Resume playback"""
         try:
+            self.track_end_detector.reset()
             self.sonos.play()
             self.state = "PLAYING"
             self._notify_state_changed()
@@ -265,6 +334,7 @@ class PlaybackController:
     def _handle_pause(self):
         """Pause playback"""
         try:
+            self.track_end_detector.reset()
             self.sonos.pause()
             self.state = "PAUSED"
             self._notify_state_changed()
@@ -274,6 +344,7 @@ class PlaybackController:
     def _handle_stop(self):
         """Stop playback"""
         try:
+            self.track_end_detector.reset()
             self.sonos.stop()
             self.state = "STOPPED"
             self._notify_state_changed()
@@ -289,16 +360,24 @@ class PlaybackController:
         HYPER-AGGRESSIVE MODE: If we have songs in queue and nothing is playing from us,
         we take over immediately - stopping any external sources (Alexa, Apple Music, etc).
         """
-        last_state = None
-        
+        detector = self.track_end_detector
+
         while self.running:
             try:
-                # AGGRESSIVE: If we have songs in queue, we take control
-                if self.musicqueue:
+                # AGGRESSIVE: If we manage a track, keep polling even when the
+                # pending queue is empty (the last queued song). Otherwise the
+                # detector never sees that song end, and self.playing stays
+                # stale, blocking auto-start when songs are added later.
+                if self.musicqueue or self.playing:
                     try:
                         # Get current Sonos state
                         transport_info = self.sonos.get_current_transport_info()
                         current_state = transport_info['current_transport_state']
+                        # Update every poll so the detector always sees the real state
+                        song_ended = detector.update(current_state)
+                        # Mirror external pause/resume into our state so /state
+                        # and the web UI's playtoggle() match Sonos
+                        self._sync_external_transport(current_state)
                         
                         # Check if we're managing the current playback
                         # If queue has songs but we're not playing, TAKE OVER
@@ -316,15 +395,13 @@ class PlaybackController:
                                 pass
                             # Start our music
                             self.command_queue.put(Command(CommandType._TRACK_ENDED))
-                        elif last_state == "PLAYING" and current_state != "PLAYING":
+                        elif song_ended:
                             # Our song ended, auto-play next (respect user stop/pause)
                             if self.state == "PLAYING":
                                 log.info("Playback monitor: Song ended, queuing next")
                                 self.command_queue.put(Command(CommandType._TRACK_ENDED))
                             else:
                                 log.info(f"Playback monitor: Song ended but controller state is {self.state}, respecting user command")
-                        
-                        last_state = current_state
                         
                     except Exception as e:
                         log.debug(f"Monitor: Error checking Sonos state: {e}")
