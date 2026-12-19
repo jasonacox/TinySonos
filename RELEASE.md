@@ -87,7 +87,7 @@
 
 ### 🐛 Bug Fixes
 - **The queue is no longer lost when the speaker is unreachable**: the next song waits and starts when the speaker is back. Stop and Pause pressed in the meantime are respected.
-- **The queue is kept when 3 songs in a row do not play**, e.g. when Sonos cannot reach the media server: playback stops and the log says why. A single bad song is still skipped.
+- **The queue is kept when 3 songs in a row do not play**, or every song left in it, e.g. when Sonos cannot reach the media server: playback stops and the log says why. Press Play or add music to try again. A single bad song is still skipped.
 - **The queue is kept when the speaker has joined another group**: playback stops instead of trying every song.
 - **Play starts the queue** when no song is loaded.
 

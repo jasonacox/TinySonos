@@ -319,10 +319,11 @@ def test_adding_songs_works_after_last_song_fails(controller, sonos):
     play(controller, sonos, 'AB')
     sonos.play_error = REJECTED
     send(controller, CommandType.NEXT)
-    assert (controller.state, queued(controller)) == ("STOPPED", [])
+    assert (controller.state, queued(controller)) == ("STOPPED", ['B'])
     sonos.play_error = None
     play(controller, sonos, 'C')
-    assert title(controller) == 'C'
+    assert title(controller) == 'B'
+    assert queued(controller) == ['C']
 
 
 def test_failures_must_be_in_a_row(controller, sonos):
@@ -348,3 +349,72 @@ def test_queue_is_kept_when_speaker_joins_another_group(controller, sonos):
     time.sleep(SETTLE)
     assert controller.state == "STOPPED"
     assert queued(controller) == ['B', 'C']
+
+
+@pytest.mark.parametrize('titles', ['A', 'AB', 'ABC'])
+@pytest.mark.parametrize('repeat', [False, True])
+@pytest.mark.parametrize('failure', [{'play_error': REJECTED}, {'dead_stream': True}])
+def test_short_queue_is_kept_without_duplicates(controller, sonos, failure, repeat, titles):
+    controller.repeat = repeat
+    vars(sonos).update(failure)
+    send(controller, CommandType.ADD_SONGS,
+         songs=[{'title': t, 'path': f'http://test/{t}'} for t in titles])
+    wait_for(lambda: controller.state == "STOPPED" and not controller.playing)
+    assert sorted(queued(controller)) == list(titles)
+
+
+def test_cleared_songs_do_not_come_back(controller, sonos):
+    sonos.dead_stream = True
+    play(controller, sonos, 'AB')
+    wait_for(lambda: title(controller) == 'B')
+    send(controller, CommandType.CLEAR_QUEUE)
+    send(controller, CommandType.ADD_SONGS,
+         songs=[{'title': t, 'path': f'http://test/{t}'} for t in 'XYZ'])
+    wait_for(lambda: controller.state == "STOPPED")
+    assert 'A' not in queued(controller)
+    assert sorted(queued(controller))[-3:] == ['X', 'Y', 'Z']
+
+
+@pytest.mark.parametrize('error', [requests.exceptions.ReadTimeout("slow"),
+                                   requests.exceptions.HTTPError("503")])
+def test_song_that_errors_does_not_block_the_queue(controller, sonos, error):
+    """The speaker answers, so this is about the song and must not be retried forever"""
+    play(controller, sonos, 'ABC')
+    real_play_uri = sonos.play_uri
+
+    def play_uri(uri):
+        if '/B' in uri:
+            raise error
+        real_play_uri(uri)
+    sonos.play_uri = play_uri
+    send(controller, CommandType.NEXT)
+    assert title(controller) == 'C'
+
+
+@pytest.mark.parametrize('command', [CommandType.PAUSE, CommandType.STOP])
+def test_failed_command_keeps_state_while_a_song_plays(controller, sonos, command):
+    """A network blip during Pause or Stop leaves the song playing, so the next one must follow"""
+    play(controller, sonos, 'AB')
+    sonos.error = UNREACHABLE
+    send(controller, command)
+    sonos.error = None
+    assert controller.state == "PLAYING"
+    seen_poll(sonos)
+    sonos.state = "STOPPED"
+    wait_for(lambda: title(controller) == 'B')
+
+
+def test_pause_just_after_recovery_is_respected(controller, sonos):
+    """Real speakers refuse to pause when nothing plays"""
+    controller.playing, controller.state = {}, "PLAYING"
+    sonos.pause = lambda: (_ for _ in ()).throw(SoCoUPnPException("Transition", "701", ""))
+    controller._handle_pause()
+    assert controller.state == "PAUSED"
+
+
+def test_play_that_starts_the_queue_reports_state(controller, sonos):
+    states = []
+    controller.musicqueue.append({'title': 'A', 'path': 'http://test/A'})
+    controller.on_state_changed = lambda data: states.append(data['state'])
+    send(controller, CommandType.PLAY)
+    assert states == ["PLAYING"]

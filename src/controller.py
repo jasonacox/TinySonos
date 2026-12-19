@@ -79,6 +79,10 @@ class PlaybackController:
 
     POLL_INTERVAL = 0.5  # Seconds between Sonos state checks
     MAX_FAILED_SONGS = 3  # Songs in a row that may fail before the queue is kept for later
+
+    # Commands that start afresh after songs failed to play
+    USER_CONTROLS = (CommandType.NEXT, CommandType.PREV, CommandType.PLAY,
+                     CommandType.STOP, CommandType.CLEAR_QUEUE)
     
     def __init__(self, sonos, db, db_songkey, mediahost, mediaport, mediapath):
         """
@@ -104,6 +108,7 @@ class PlaybackController:
         self.musicqueue: List[Dict] = []
         self.playing: Dict = {}
         self._failed: List[Dict] = []  # Songs in a row that did not play
+        self._retry_on_add = False  # Queue was kept after a failure: try again when songs are added
         self._finished: Dict = {}  # Last song, once the queue has run out (for prev/play)
         self.state: str = "STOPPED"
         self.repeat: bool = False
@@ -203,9 +208,12 @@ class PlaybackController:
         log.debug(f"Processing command: {cmd.type.value}")
         
         try:
+            if cmd.type in self.USER_CONTROLS:
+                self._failed = []
+                self._retry_on_add = False
+
             # Dispatch to appropriate handler
             if cmd.type == CommandType.NEXT:
-                self._failed = []
                 self._handle_next()
             elif cmd.type == CommandType.PREV:
                 self._handle_prev()
@@ -286,12 +294,12 @@ class PlaybackController:
                 # Stop current playback first to ensure clean transition
                 try:
                     self.sonos.stop()
-                except OSError:
+                except requests.exceptions.ConnectionError:
                     raise
                 except Exception as e:
                     log.debug(f"Error stopping before next song: {e}")
                 self.sonos.play_uri(song['path'])
-            except OSError as e:
+            except requests.exceptions.ConnectionError as e:
                 # The monitor starts this song once the speaker answers again
                 log.warning(f"Speaker not reachable, keeping the queue until it is: {e}")
                 self._keep_queue([song], "PLAYING")
@@ -311,22 +319,26 @@ class PlaybackController:
             self.playing = song
             if self.repeat:
                 self.musicqueue.append(song)
-            self.state = "PLAYING"
+            was_playing, self.state = self.state == "PLAYING", "PLAYING"
             self.stats['songs_played'] += 1
             self._notify_track_changed()
             self._notify_queue_changed()
+            if not was_playing:
+                self._notify_state_changed()
             log.info(f"Now playing: {song.get('title', 'Unknown')}")
             return
 
         # Every remaining song failed
-        self._keep_queue([], "STOPPED")
+        self._keep_queue(self._failed, "STOPPED")
 
     def _keep_queue(self, songs: List[Dict], state: str):
         """Put songs that did not play back at the front of the queue, with nothing playing."""
-        # With repeat on they may also have been added to the end already
-        rest = [queued for queued in self.musicqueue if not any(queued is song for song in songs)]
-        self.musicqueue = songs + rest
+        # With repeat on, a song may have failed twice or be back in the queue already
+        unique = {id(song): song for song in songs + self.musicqueue}
+        self.musicqueue = list(unique.values())
         self.playing = {}
+        self._failed = []
+        self._retry_on_add = True
         self.state = state
         self._notify_track_changed()
         self._notify_queue_changed()
@@ -343,8 +355,7 @@ class PlaybackController:
             return False
         log.error(f"{len(self._failed)} songs in a row did not play, stopping and keeping the queue. "
                   f"Can Sonos reach the media server at {self.mediahost}:{self.mediaport}?")
-        failed, self._failed = self._failed, []
-        self._keep_queue(failed, "STOPPED")
+        self._keep_queue(self._failed, "STOPPED")
         return True
 
     @changes_transport
@@ -368,7 +379,6 @@ class PlaybackController:
     def _handle_play(self):
         """Resume playback, or start the queue if nothing is loaded"""
         if not self.playing and self.musicqueue:
-            self._failed = []
             self._handle_next()
             return
         try:
@@ -390,8 +400,8 @@ class PlaybackController:
             self._notify_state_changed()
         except Exception as e:
             log.error(f"Error pausing playback: {e}")
-            if isinstance(e, OSError):
-                # Unreachable: do not start playing when the speaker comes back
+            if not self.playing:
+                # Waiting for the speaker: do not start playing when it comes back
                 self.state = "PAUSED"
                 self._notify_state_changed()
     
@@ -404,8 +414,8 @@ class PlaybackController:
             self._notify_state_changed()
         except Exception as e:
             log.error(f"Error stopping playback: {e}")
-            if isinstance(e, OSError):
-                # Unreachable: do not start playing when the speaker comes back
+            if not self.playing:
+                # Waiting for the speaker: do not start playing when it comes back
                 self.state = "STOPPED"
                 self._notify_state_changed()
     
@@ -525,6 +535,8 @@ class PlaybackController:
             log.debug("Track ended, auto-playing next song")
             self.stats['auto_plays'] += 1
             self._handle_next()
+        elif self._failed:
+            self._keep_queue(self._failed, "STOPPED")
         else:
             log.debug("Track ended, queue empty")
             self.state = "STOPPED"
@@ -546,12 +558,15 @@ class PlaybackController:
     # ========================================================================
     
     def _enqueue_songs(self, songs: List[Dict]):
-        """Add songs to the queue, starting playback if nothing was queued or playing."""
-        was_empty = not self.musicqueue and not self.playing
+        """
+        Add songs to the queue, starting playback if nothing was queued or
+        playing, or if the queue was kept because songs could not be played.
+        """
+        start = not self.playing and (not self.musicqueue or self._retry_on_add)
         self.musicqueue.extend(songs)
         self._notify_queue_changed()
-        if songs and was_empty and self.state != "PLAYING":
-            log.info("Queue was empty, auto-starting playback")
+        if songs and start and self.state != "PLAYING":
+            log.info("Nothing playing, auto-starting playback")
             self._handle_next()
 
     def _handle_add_album(self, data: Dict):
