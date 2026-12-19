@@ -44,7 +44,7 @@ class TestTrackEndDetector:
                            "STOPPED", "STOPPED", "STOPPED"])
         assert results == [False, False, False, False, False, True]
 
-    def test_explicit_command_reset_discards_pending_stop_samples(self):
+    def test_reset_discards_pending_stop_samples(self):
         d = TrackEndDetector(confirm_polls=3)
         assert feed(d, ["PLAYING", "STOPPED", "STOPPED"]) == [False, False, False]
         d.reset()

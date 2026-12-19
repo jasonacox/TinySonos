@@ -158,7 +158,7 @@ controller = PlaybackController(
     sonos=sonos,
     db=db,
     db_songkey=db_songkey,
-    mediahost=MEDIAHOST if MEDIAHOST else socket.gethostbyname(socket.gethostname()),
+    mediahost=MEDIAHOST,  # Detected below if not set
     mediaport=MEDIAPORT,
     mediapath=MEDIAPATH
 )
@@ -239,6 +239,9 @@ def load_db():
             db_songs = json.load(f)
             f = open("%s/db.songkey.json" % MEDIAPATH)
             db_songkey = json.load(f)
+            # Loading replaces these dicts, so hand the new ones to the controller
+            controller.db = db
+            controller.db_songkey = db_songkey
             log.info("DB Loaded: %d albums, %d songs, %d artists" % (len(db_albums), len(db_songs), len(db_artists)))
     except:
         log.info("Error loading song metabase data.")
@@ -246,6 +249,7 @@ def load_db():
 # Determine my Hostname
 if MEDIAHOST is None:
     MEDIAHOST = detect_ip_address()
+controller.mediahost = MEDIAHOST
 
 # Parse file contents of file with m3u or m3u8 extension
 #  Return array of dict {'length': None, 'title': None, 'path': None}

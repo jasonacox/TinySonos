@@ -86,11 +86,19 @@
 ## v0.1.1 - No More Songs Cut Off Mid-Play (Current)
 
 ### 🐛 Bug Fixes
-- **Songs no longer end abruptly**: the playback monitor treated any PLAYING → not-PLAYING change as "song ended" and started the next song. A brief `TRANSITIONING` (buffering) or a momentary `STOPPED` blip cut songs off partway through.
-  - New `TrackEndDetector` in `src/controller.py`: a song has ended only when Sonos stays `STOPPED` for 3 consecutive polls (~1.5 s)
-  - `TRANSITIONING` is ignored
-  - A pause from the Sonos app or Alexa is respected instead of skipping to the next song
-- Added `tests/test_track_end_detector.py`
+- **Songs no longer end abruptly** (#4): buffering or a brief `STOPPED` blip used to start the next song. A song now ends only when Sonos stays `STOPPED` for 3 consecutive checks (about 1.5 s).
+- **Next no longer skips extra songs** when Sonos is slow to start a stream: anything the playback monitor saw before the latest playback command is ignored.
+- **Pausing or resuming from the Sonos app or Alexa is respected** (#4): the queue no longer skips ahead, and the web UI shows the right state.
+- **The end of the last queued song is detected** (#4), so songs added later start playing.
+- **"Add All" for albums works again**: `/albumadd` reported success but added nothing, because the controller never received the loaded music database. It also starts playback when nothing is queued or playing, as documented.
+- **Clear error when no Sonos speaker is found** (#2) instead of a `TypeError` at startup; `/rescan` keeps the current zone.
+
+### 🧪 Tests
+- The test suite runs without a Sonos speaker on the network (#3), and the 5 outdated controller tests are fixed.
+
+Thanks to @kochj23 (#2, #3) and @jasonacox-sam (#4)!
+
+---
 
 ## v0.1.0 - Hyper-Aggressive Playback Controller
 

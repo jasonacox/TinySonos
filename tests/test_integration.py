@@ -23,7 +23,7 @@ except Exception as e:
 try:
     import server
     print("✓ server.py imports successfully")
-except Exception as e:
+except (Exception, SystemExit) as e:  # server.py exits when no speaker is found
     print(f"✗ server.py import failed: {e}")
     print("  This is expected if Sonos speaker not available")
     print("  Try running with mock: python test_integration.py --mock")
