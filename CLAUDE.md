@@ -85,6 +85,7 @@ TinySonos/
 ├── server.py           # HTTP server, API gateway
 ├── src/
 │   ├── controller.py   # Playback controller (single thread)
+│   ├── zone.py         # Zone keeper (missing and moved speakers)
 │   ├── adapter.py      # Backward compatibility bridge
 │   └── commands.py     # Command system
 ├── web/
@@ -111,6 +112,11 @@ TinySonos/
 - State tracking
 - Monitoring thread
 - **NEVER** HTTP logic (callbacks only)
+
+**zone.py:**
+- Compares the zone with the Sonos groups
+- Returns a plan; the controller carries it out
+- **NEVER** controls speakers or changes state itself
 
 **adapter.py:**
 - API translation

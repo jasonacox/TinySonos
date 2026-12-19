@@ -41,6 +41,7 @@ class CommandType(Enum):
     # Internal commands (prefixed with _)
     _TRACK_ENDED = "_track_ended"
     _UPDATE_STATE = "_update_state"
+    _ZONE_PLAN = "_zone_plan"
     _WATCHDOG_CHECK = "_watchdog_check"
 
 

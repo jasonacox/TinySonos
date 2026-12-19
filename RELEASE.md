@@ -83,7 +83,22 @@
 
 ---
 
-## v0.1.1 - No More Songs Cut Off Mid-Play (Current)
+## v0.1.2 - The Music Keeps Going (Current)
+
+### 🎵 Playback
+- **No extra gap between songs**: the next song starts as soon as Sonos reports the end. Only a stop in the middle of a song is double-checked (v0.1.1 did that for every song, which added about 1 s).
+- **Speakers can come and go**: as long as one speaker of the zone answers, the music goes on. Missing speakers are looked for every 5 s and added again when they return. If the speaker that leads the group disappears, another one continues the song where it was.
+- **Speakers moved to another group are left alone**, and the rest of the zone plays on.
+- **If Sonos cannot get the music files**, the queue is kept and tried again every 10 s until you press Stop. Files that Sonos gets but cannot play are skipped.
+
+### 🐛 Bug Fixes
+- The queue is no longer used up while a speaker or the media server is unreachable.
+- Play starts the queue when no song is loaded.
+- Pause and Stop are respected when the speaker does not get them: nothing starts by itself, and they are sent again.
+
+---
+
+## v0.1.1 - No More Songs Cut Off Mid-Play
 
 ### 🐛 Bug Fixes
 - **Songs no longer end abruptly** (#4): buffering or a brief `STOPPED` blip used to start the next song. A song now ends only when Sonos stays `STOPPED` for 3 consecutive checks (about 1.5 s).

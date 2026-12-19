@@ -42,7 +42,7 @@ from queue import Empty
 from soco.events import event_listener
 import soco # type: ignore
 
-BUILD = "0.1.1"  # Fix: songs cut off mid-play by Sonos transport blips
+BUILD = "0.1.2"  # The music keeps going when speakers or the network fail
 
 # Defaults
 APIPORT = 8001
@@ -174,6 +174,14 @@ controller.on_track_changed = lambda data: sse_broadcast('track_changed', data)
 controller.on_queue_changed = lambda data: sse_broadcast('queue_changed', data)
 controller.on_state_changed = lambda data: sse_broadcast('playback_state', data)
 controller.on_volume_changed = lambda data: sse_broadcast('volume_changed', data)
+
+def zone_changed(speaker):
+    """Another speaker leads the zone now: use it for the API as well"""
+    global sonos, zone
+    sonos = speaker
+    zone = speaker.ip_address
+
+controller.on_zone_changed = zone_changed
 
 log.info("PlaybackController: Started successfully")
 log.info("Adapter: Created")
@@ -337,8 +345,27 @@ class mediahandler(RangeRequestHandler):
         host, hostport = self.client_address[:2]
         return host
 
+    def send_head(self):
+        # GET and HEAD: the controller needs to know which files Sonos asks for
+        controller.note_media_request(self.requested_path)
+        return super().send_head()
+
+    def do_HEAD(self):
+        self.requested_path = self.path
+        self.drop_prefix()
+        super().do_HEAD()
+
     def do_GET(self):
         log.debug("GET - Path = {}".format(self.path))
+        self.requested_path = self.path
+        self.drop_prefix()
+        try:
+            super().do_GET()
+        except Exception as e:
+            # It's normal to hit some exceptions with Sonos
+            log.debug("Exception ignored: {}".format(e))
+
+    def drop_prefix(self):
         # Remove any matching prefix from DROPPREFIX array
         original_path = self.path
         for prefix in DROPPREFIX:
@@ -347,11 +374,6 @@ class mediahandler(RangeRequestHandler):
                 break
         if original_path != self.path:
             log.debug("    - converted Path = {}".format(self.path))
-        try:
-            super().do_GET()
-        except Exception as e:
-            # It's normal to hit some exceptions with Sonos
-            log.debug("Exception ignored: {}".format(e))
 
 ## API Server Handler
 

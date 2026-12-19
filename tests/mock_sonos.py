@@ -5,6 +5,7 @@ Simulates Sonos behavior without requiring real hardware
 
 import threading
 import time
+from types import SimpleNamespace
 from typing import Optional, Callable, Dict, Any, List
 
 
@@ -74,6 +75,10 @@ class MockSonos:
         self.household_id = "test_household"
         self.uid = "test_uid"
         
+        self.online = True  # See reachable() in conftest.py
+        self._boot_seqnum = 1
+        self.zone_group_state = SimpleNamespace(clear_cache=lambda: None)
+
         # Playback state
         self.state = "STOPPED"
         self.current_uri: Optional[str] = None
@@ -81,7 +86,7 @@ class MockSonos:
             'title': '',
             'artist': '',
             'album': '',
-            'position': '0:00:00',
+            'position': '0:00:01',
             'duration': '0:00:00',
             'album_art': ''
         }
@@ -128,6 +133,18 @@ class MockSonos:
         if self.song_duration is not None:
             self._start_playback_simulation(duration=self.song_duration)
     
+    @property
+    def all_groups(self):
+        return {self.group}
+
+    @property
+    def visible_zones(self):
+        return {speaker for group in self.all_groups for speaker in group.members}
+
+    def seek(self, position: str):
+        self.call_log.append(('seek', position))
+        self.current_track_info['position'] = position
+
     def play(self):
         """Resume playback"""
         self.call_log.append(('play',))

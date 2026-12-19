@@ -2,7 +2,8 @@
 """Quick test script to validate command system"""
 
 import sys
-sys.path.insert(0, '/Users/jason/Code/TinySonos')
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.commands import Command, CommandType, CommandQueue
 
