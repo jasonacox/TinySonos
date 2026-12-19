@@ -23,12 +23,14 @@ class TrackEndDetector:
 
     Sonos reports TRANSITIONING while it buffers and can blip to STOPPED on a
     network hiccup, so a song has ended only when STOPPED follows PLAYING for
-    confirm_polls consecutive polls. Not thread-safe: used by the monitor
-    thread only.
+    confirm_polls consecutive polls. A song that never starts (unplayable file,
+    speaker error) ends after start_polls instead, which leaves Sonos time to
+    open the stream. Not thread-safe: used by the monitor thread only.
     """
 
-    def __init__(self, confirm_polls=3):
+    def __init__(self, confirm_polls=3, start_polls=10):
         self.confirm_polls = confirm_polls
+        self.start_polls = start_polls
         self.reset()
 
     def reset(self):
@@ -38,9 +40,10 @@ class TrackEndDetector:
 
     def update(self, current_state):
         """Feed one polled state. Returns True once per confirmed song end."""
-        if current_state == "STOPPED" and self.last_state == "PLAYING":
+        if current_state in ("STOPPED", "NO_MEDIA_PRESENT") and self.last_state != "PAUSED_PLAYBACK":
             self.stopped_polls += 1
-            if self.stopped_polls < self.confirm_polls:
+            needed = self.confirm_polls if self.last_state == "PLAYING" else self.start_polls
+            if self.stopped_polls < needed:
                 return False
             self.reset()
             return True
@@ -97,6 +100,7 @@ class PlaybackController:
         # State (owned by controller thread - DO NOT ACCESS FROM OTHER THREADS)
         self.musicqueue: List[Dict] = []
         self.playing: Dict = {}
+        self._finished: Dict = {}  # Last song, once the queue has run out (for prev/play)
         self.state: str = "STOPPED"
         self.repeat: bool = False
         self.shuffle: bool = False
@@ -270,6 +274,7 @@ class PlaybackController:
             self._notify_track_changed()
             return
         
+        self._finished = {}
         # Pop next song
         self.playing = self.musicqueue.pop(0)
         if self.repeat:
@@ -301,13 +306,15 @@ class PlaybackController:
     @changes_transport
     def _handle_prev(self):
         """Replay current song or go to previous"""
-        if not self.playing:
+        song = self.playing or self._finished
+        if not song:
             log.info("Prev: Nothing playing")
             return
         
         try:
             # Replay current song
-            self.sonos.play_uri(self.playing['path'])
+            self.sonos.play_uri(song['path'])
+            self.playing = song
             self.state = "PLAYING"
             self._notify_track_changed()
         except Exception as e:
@@ -318,6 +325,9 @@ class PlaybackController:
         """Resume playback"""
         try:
             self.sonos.play()
+            if not self.playing and self._is_our_track(self._finished):
+                self.playing = self._finished  # Replaying the last song
+                self._notify_track_changed()
             self.state = "PLAYING"
             self._notify_state_changed()
         except Exception as e:
@@ -345,9 +355,11 @@ class PlaybackController:
     
     def _is_our_track(self, playing: Dict) -> bool:
         """True if the track loaded on Sonos is the given song, not an external source."""
+        if not playing:
+            return False
         uri = self.sonos.get_current_track_info().get('uri') or ''
         unquote = requests.utils.unquote
-        return bool(playing) and unquote(uri) == unquote(playing.get('path') or '')
+        return unquote(uri) == unquote(playing.get('path') or '')
 
     def _monitor_playback(self):
         """
@@ -398,7 +410,7 @@ class PlaybackController:
             else:
                 # Our song was replaced by something now paused, so it is over
                 current_state = "STOPPED"
-        elif (playing and current_state == "PLAYING" and state == "PAUSED"
+        elif (playing and current_state == "PLAYING" and state != "STOPPED"
               and detector.last_state == "PAUSED_PLAYBACK" and self._is_our_track(playing)):
             pause_or_resume = "PLAYING"
 
@@ -414,14 +426,10 @@ class PlaybackController:
                                            data={'state': pause_or_resume, 'epoch': epoch}))
             return
 
-        if not playing and current_state == "PLAYING":
-            # Something else is playing (Alexa, Apple Music, etc) but we have queue
-            log.info("Playback monitor: External source playing but we have queue - TAKING OVER")
-            try:
-                self.sonos.stop()
-            except Exception as e:
-                log.debug(f"Monitor: Error stopping external source: {e}")
-        elif not playing and state == "PLAYING":
+        if state != "PLAYING":
+            return  # Respect user stop/pause
+        if not playing:
+            # _handle_next stops any external source (Alexa, Apple Music, etc)
             log.info("Playback monitor: Queue has songs, taking control and starting playback")
         elif song_ended:
             log.info("Playback monitor: Song ended")
@@ -454,6 +462,7 @@ class PlaybackController:
         else:
             log.debug("Track ended, queue empty")
             self.state = "STOPPED"
+            self._finished = self.playing
             self.playing = {}
             self._notify_state_changed()
             self._notify_track_changed()

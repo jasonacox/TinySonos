@@ -162,3 +162,49 @@ def test_external_source_untouched_when_nothing_queued(controller, sonos):
     sonos.state = "PLAYING"
     time.sleep(SETTLE)
     assert sonos.call_log == []
+
+
+@pytest.mark.parametrize('stopped', ["STOPPED", "NO_MEDIA_PRESENT"])
+def test_song_that_never_starts_is_skipped(controller, sonos, stopped):
+    """An unplayable file must not leave the jukebox silent"""
+    play(controller, sonos, 'ABC')
+    real_play_uri = sonos.play_uri
+
+    def play_uri(uri):
+        real_play_uri(uri)
+        if '/B' in uri:
+            sonos.state = stopped
+    sonos.play_uri = play_uri
+    send(controller, CommandType.NEXT)
+    assert title(controller) == 'B'
+    wait_for(lambda: title(controller) == 'C')
+
+
+def test_resume_survives_a_busy_command_queue(controller, sonos):
+    """Pause and resume seen before the controller has processed either"""
+    play(controller, sonos, 'A')
+    controller.command_queue.put(Command(CommandType.VOLUME_UP, callback=lambda: time.sleep(SETTLE)))
+    sonos.state = "PAUSED_PLAYBACK"
+    seen_poll(sonos)
+    sonos.state = "PLAYING"
+    seen_poll(sonos)
+    send(controller, CommandType.VOLUME_UP)
+    assert controller.state == "PLAYING"
+
+
+@pytest.mark.parametrize('command', [CommandType.PREV, CommandType.PLAY])
+def test_last_song_can_be_replayed(controller, sonos, command):
+    play(controller, sonos, 'A')
+    sonos.state = "STOPPED"
+    wait_for(lambda: not controller.playing)
+    send(controller, command)
+    assert title(controller) == 'A'
+    assert controller.state == sonos.state == "PLAYING"
+
+
+def test_queued_songs_take_over_external_source(controller, sonos):
+    sonos.state = "PLAYING"
+    controller.state = "PLAYING"
+    controller.musicqueue.append({'title': 'A', 'path': 'http://test/A'})
+    wait_for(lambda: title(controller) == 'A')
+    assert sonos.current_uri == 'http://test/A'
