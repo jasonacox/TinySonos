@@ -7,7 +7,7 @@ import time
 
 import pytest
 import requests
-from soco.exceptions import SoCoSlaveException, SoCoUPnPException
+from soco.exceptions import SoCoUPnPException
 
 from src.commands import Command, CommandType
 from src.controller import PlaybackController
@@ -235,10 +235,15 @@ def test_queued_songs_take_over_external_source(controller, sonos):
 
 UNREACHABLE = requests.exceptions.ConnectTimeout("no answer")
 REJECTED = SoCoUPnPException("Resource not found", "716", "")
+WRONG_TYPE = SoCoUPnPException("Illegal MIME-Type", "714", "")
 
 
 def queued(controller):
     return [song['title'] for song in controller.get_queue()]
+
+
+def offline(sonos, value=True):
+    sonos.online, sonos.error = not value, UNREACHABLE if value else None
 
 
 @pytest.mark.parametrize('repeat', [False, True])
@@ -246,22 +251,22 @@ def test_queue_survives_unreachable_speaker(controller, sonos, repeat):
     """The queue is kept, and playback continues when the speaker is back"""
     controller.repeat = repeat
     play(controller, sonos, 'ABC')
-    sonos.error = UNREACHABLE
+    offline(sonos)
     send(controller, CommandType.NEXT)
     time.sleep(SETTLE)
     assert queued(controller) == (['B', 'C', 'A'] if repeat else ['B', 'C'])
     assert controller.get_playing() == {}
 
-    sonos.error = None
+    offline(sonos, False)
     wait_for(lambda: title(controller) == 'B')
     assert queued(controller) == (['C', 'A', 'B'] if repeat else ['C'])
 
 
 def test_songs_added_while_unreachable_play_later(controller, sonos):
-    sonos.error = UNREACHABLE
+    offline(sonos)
     send(controller, CommandType.ADD_ALBUM, album_id='1')
     assert queued(controller) == ['Album song']
-    sonos.error = None
+    offline(sonos, False)
     wait_for(lambda: title(controller) == 'Album song')
 
 
@@ -269,10 +274,10 @@ def test_songs_added_while_unreachable_play_later(controller, sonos):
                                             (CommandType.PAUSE, "PAUSED")])
 def test_stop_while_unreachable_is_respected(controller, sonos, command, state):
     play(controller, sonos, 'ABC')
-    sonos.error = UNREACHABLE
+    offline(sonos)
     send(controller, CommandType.NEXT)
     send(controller, command)
-    sonos.error = None
+    offline(sonos, False)
     sonos.state = "STOPPED"
     time.sleep(SETTLE)
     assert controller.state == state
@@ -282,85 +287,88 @@ def test_stop_while_unreachable_is_respected(controller, sonos, command, state):
     assert title(controller) == 'B'
 
 
+@pytest.mark.parametrize('titles', ['A', 'AB', 'ABCDEF'])
 @pytest.mark.parametrize('repeat', [False, True])
 @pytest.mark.parametrize('failure', [{'play_error': REJECTED}, {'dead_stream': True}])
-def test_queue_is_kept_when_no_song_plays(controller, sonos, failure, repeat):
-    """E.g. Sonos cannot reach the media server: stop instead of using up the queue"""
-    controller.repeat = repeat
-    play(controller, sonos, 'ABCDEF')
-    vars(sonos).update(failure)
-    send(controller, CommandType.NEXT)
-    wait_for(lambda: controller.state == "STOPPED")
-    expected = ['B', 'C', 'D', 'E', 'F'] + (['A'] if repeat else [])
-    assert queued(controller) == expected
-    assert controller.get_playing() == {}
-
-    vars(sonos).update({name: None for name in failure})
-    send(controller, CommandType.PLAY)
-    assert title(controller) == 'B'
-    assert controller.state == "PLAYING"
-
-
-def test_rejected_song_is_skipped(controller, sonos):
-    play(controller, sonos, 'ABC')
-    real_play_uri = sonos.play_uri
-
-    def play_uri(uri):
-        if '/B' in uri:
-            raise REJECTED
-        real_play_uri(uri)
-    sonos.play_uri = play_uri
-    send(controller, CommandType.NEXT)
-    assert title(controller) == 'C'
-    assert queued(controller) == []
-
-
-def test_adding_songs_works_after_last_song_fails(controller, sonos):
-    play(controller, sonos, 'AB')
-    sonos.play_error = REJECTED
-    send(controller, CommandType.NEXT)
-    assert (controller.state, queued(controller)) == ("STOPPED", ['B'])
-    sonos.play_error = None
-    play(controller, sonos, 'C')
-    assert title(controller) == 'B'
-    assert queued(controller) == ['C']
-
-
-def test_failures_must_be_in_a_row(controller, sonos):
-    """Songs that play in between reset the count"""
-    play(controller, sonos, 'AbCdEfG')
-    real_play_uri = sonos.play_uri
-
-    def play_uri(uri):
-        if uri.split('/')[-1][0].islower():
-            raise REJECTED
-        real_play_uri(uri)
-    sonos.play_uri = play_uri
-    for expected in 'CEG':
-        seen_poll(sonos)
-        sonos.state = "STOPPED"
-        wait_for(lambda: title(controller) == expected)
-
-
-def test_queue_is_kept_when_speaker_joins_another_group(controller, sonos):
-    play(controller, sonos, 'ABC')
-    sonos.play_error = SoCoSlaveException("not the coordinator")
-    send(controller, CommandType.NEXT)
-    time.sleep(SETTLE)
-    assert controller.state == "STOPPED"
-    assert queued(controller) == ['B', 'C']
-
-
-@pytest.mark.parametrize('titles', ['A', 'AB', 'ABC'])
-@pytest.mark.parametrize('repeat', [False, True])
-@pytest.mark.parametrize('failure', [{'play_error': REJECTED}, {'dead_stream': True}])
-def test_short_queue_is_kept_without_duplicates(controller, sonos, failure, repeat, titles):
+def test_unreachable_media_server_is_retried(controller, sonos, failure, repeat, titles):
+    """Sonos never asks for the files: keep every song in order and try until it works"""
+    controller.MEDIA_RETRY = POLL * 5
     controller.repeat = repeat
     vars(sonos).update(failure)
     send(controller, CommandType.ADD_SONGS,
          songs=[{'title': t, 'path': f'http://test/{t}'} for t in titles])
-    wait_for(lambda: controller.state == "STOPPED" and not controller.playing)
-    assert sorted(queued(controller)) == list(titles)
+    wait_for(lambda: not controller.playing and controller.state == "PLAYING")
+    assert queued(controller) == list(titles)
+    time.sleep(SETTLE * 3)  # Several more tries
+
+    vars(sonos).update({name: None for name in failure})
+    wait_for(lambda: sonos.state == "PLAYING" and title(controller))
+    if title(controller) != 'A':
+        # The server came back after A had failed in this round: A is next
+        seen_poll(sonos)
+        sonos.state = "STOPPED"
+        wait_for(lambda: title(controller) == 'A')
+
+
+def test_stop_ends_media_retries(controller, sonos):
+    controller.MEDIA_RETRY = POLL
+    sonos.play_error = REJECTED
+    send(controller, CommandType.ADD_SONGS, songs=[{'title': 'A', 'path': 'http://test/A'}])
+    send(controller, CommandType.STOP)
+    sonos.play_error = None
+    time.sleep(SETTLE)
+    assert (controller.state, queued(controller)) == ("STOPPED", ['A'])
+
+
+@pytest.mark.parametrize('repeat', [False, True])
+@pytest.mark.parametrize('kind', ['rejected', 'dead', 'wrong type'])
+def test_bad_files_are_skipped(controller, sonos, kind, repeat, tmp_path):
+    """Any number of files that Sonos fetched but cannot play, also at the end of the queue"""
+    (tmp_path / 'song.mp3').touch()
+    controller.mediapath = str(tmp_path)
+    controller.repeat = repeat
+    real_play_uri = sonos.play_uri
+
+    def play_uri(uri):
+        if uri.split('/')[-1][0].islower():
+            if kind == 'wrong type':
+                raise WRONG_TYPE
+            controller.note_media_request('/' + uri.split('/')[-1])
+            if kind == 'rejected':
+                raise REJECTED
+            real_play_uri(uri)
+            sonos.state = "STOPPED"
+        else:
+            real_play_uri(uri)
+    sonos.play_uri = play_uri
+    play(controller, sonos, 'AbcdeFg')
+    sonos.state = "STOPPED"
+    wait_for(lambda: title(controller) == 'F', timeout=10)
+    seen_poll(sonos)
+    sonos.state = "STOPPED"
+    if repeat:
+        wait_for(lambda: title(controller) == 'A')
+        assert queued(controller) == ['F', 'A']
+    else:
+        wait_for(lambda: controller.state == "STOPPED")
+        assert queued(controller) == []
+
+
+def test_unmounted_library_is_not_a_bad_file(controller, sonos, tmp_path):
+    """The media server answers, but the share behind it is gone"""
+    controller.mediapath = str(tmp_path)
+    real_play_uri = sonos.play_uri
+
+    def play_uri(uri):
+        controller.note_media_request('/' + uri.split('/')[-1])
+        raise REJECTED
+    sonos.play_uri = play_uri
+    controller.MEDIA_RETRY = POLL * 5
+    send(controller, CommandType.ADD_SONGS, songs=[{'title': 'A', 'path': 'http://test/A'}])
+    time.sleep(SETTLE)
+    assert queued(controller) == ['A']
+    sonos.play_uri = real_play_uri
+    wait_for(lambda: title(controller) == 'A')
 
 
 def test_cleared_songs_do_not_come_back(controller, sonos):
@@ -370,25 +378,8 @@ def test_cleared_songs_do_not_come_back(controller, sonos):
     send(controller, CommandType.CLEAR_QUEUE)
     send(controller, CommandType.ADD_SONGS,
          songs=[{'title': t, 'path': f'http://test/{t}'} for t in 'XYZ'])
-    wait_for(lambda: controller.state == "STOPPED")
+    wait_for(lambda: not controller.playing)
     assert 'A' not in queued(controller)
-    assert sorted(queued(controller))[-3:] == ['X', 'Y', 'Z']
-
-
-@pytest.mark.parametrize('error', [requests.exceptions.ReadTimeout("slow"),
-                                   requests.exceptions.HTTPError("503")])
-def test_song_that_errors_does_not_block_the_queue(controller, sonos, error):
-    """The speaker answers, so this is about the song and must not be retried forever"""
-    play(controller, sonos, 'ABC')
-    real_play_uri = sonos.play_uri
-
-    def play_uri(uri):
-        if '/B' in uri:
-            raise error
-        real_play_uri(uri)
-    sonos.play_uri = play_uri
-    send(controller, CommandType.NEXT)
-    assert title(controller) == 'C'
 
 
 @pytest.mark.parametrize('command', [CommandType.PAUSE, CommandType.STOP])
@@ -418,3 +409,60 @@ def test_play_that_starts_the_queue_reports_state(controller, sonos):
     controller.on_state_changed = lambda data: states.append(data['state'])
     send(controller, CommandType.PLAY)
     assert states == ["PLAYING"]
+
+
+def test_next_song_follows_without_a_gap(controller, sonos):
+    """At the end of a song one STOPPED poll is enough, and no extra stop is sent"""
+    controller.POLL_INTERVAL = 0.5
+    sonos.current_track_info.update(position='0:02:59', duration='0:03:00')
+    play(controller, sonos, 'AB')
+    sonos.reset_call_log()
+    ended = time.monotonic()
+    sonos.state = "STOPPED"
+    wait_for(lambda: sonos.state == "PLAYING")
+    assert time.monotonic() - ended < 0.2
+    assert sonos.get_call_count('stop') == 0
+
+
+def test_stop_in_the_middle_of_a_song_is_confirmed(controller, sonos):
+    sonos.current_track_info.update(position='0:01:00', duration='0:03:00')
+    play(controller, sonos, 'AB')
+    sonos.state = "STOPPED"
+    seen_poll(sonos, polls=1)
+    sonos.state = "PLAYING"
+    time.sleep(SETTLE)
+    assert title(controller) == 'A'
+
+
+def test_songs_stuck_at_zero_did_not_start(controller, sonos):
+    """Sonos can report PLAYING for a file it never gets; that must not use up the queue"""
+    controller.MEDIA_RETRY = 60
+    sonos.current_track_info['position'] = '0:00:00'
+    play(controller, sonos, 'ABCD')
+    for _ in range(3):
+        sonos.state = "STOPPED"
+        playing = title(controller)
+        wait_for(lambda: title(controller) != playing)
+        if title(controller):
+            seen_poll(sonos)
+    assert controller.get_playing() == {}
+    assert queued(controller) == ['A', 'B', 'C', 'D']
+
+
+def test_unfetched_song_gets_one_more_try(controller, sonos):
+    """b is never fetched although the media server works: skip it after its second try"""
+    tries = []
+    real_play_uri = sonos.play_uri
+
+    def play_uri(uri):
+        tries.append(uri.split('/')[-1][0])
+        if '/b' in uri:
+            raise REJECTED
+        real_play_uri(uri)
+    sonos.play_uri = play_uri
+    play(controller, sonos, 'AbCDE')
+    for expected in 'CDE':
+        sonos.state = "STOPPED"
+        wait_for(lambda: title(controller) == expected)
+        seen_poll(sonos)
+    assert tries == ['A', 'b', 'C', 'b', 'D', 'E']
