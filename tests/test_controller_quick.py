@@ -4,8 +4,9 @@ Quick validation test for PlaybackController
 """
 
 import sys
+from pathlib import Path
 import time
-sys.path.insert(0, '/Users/jason/Code/TinySonos')
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.controller import PlaybackController
 from src.commands import Command, CommandType
