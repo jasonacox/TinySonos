@@ -42,7 +42,7 @@ from queue import Empty
 from soco.events import event_listener
 import soco # type: ignore
 
-BUILD = "0.1.0"  # Major release: Command-queue architecture with hyper-aggressive playback controller
+BUILD = "0.1.1"  # Fix: songs cut off mid-play by Sonos transport blips
 
 # Defaults
 APIPORT = 8001
@@ -137,8 +137,12 @@ sse_state = {
 }
 
 # Set up Sonos
-sonos = list(soco.discover())[0]
-sonos = sonos.group.coordinator
+from src.discovery import discover_speakers, find_coordinator
+sonos = find_coordinator()
+if sonos is None:
+    log.error("No Sonos speakers found on the network - is a speaker powered on "
+              "and on the same subnet as TinySonos?")
+    sys.exit(1)
 zone = sonos.ip_address
 
 # Initialize controller architecture
@@ -154,7 +158,7 @@ controller = PlaybackController(
     sonos=sonos,
     db=db,
     db_songkey=db_songkey,
-    mediahost=MEDIAHOST if MEDIAHOST else socket.gethostbyname(socket.gethostname()),
+    mediahost=MEDIAHOST,  # Detected below if not set
     mediaport=MEDIAPORT,
     mediapath=MEDIAPATH
 )
@@ -235,6 +239,9 @@ def load_db():
             db_songs = json.load(f)
             f = open("%s/db.songkey.json" % MEDIAPATH)
             db_songkey = json.load(f)
+            # Loading replaces these dicts, so hand the new ones to the controller
+            controller.db = db
+            controller.db_songkey = db_songkey
             log.info("DB Loaded: %d albums, %d songs, %d artists" % (len(db_albums), len(db_songs), len(db_artists)))
     except:
         log.info("Error loading song metabase data.")
@@ -242,6 +249,7 @@ def load_db():
 # Determine my Hostname
 if MEDIAHOST is None:
     MEDIAHOST = detect_ip_address()
+controller.mediahost = MEDIAHOST
 
 # Parse file contents of file with m3u or m3u8 extension
 #  Return array of dict {'length': None, 'title': None, 'path': None}
@@ -383,7 +391,6 @@ class apihandler(BaseHTTPRequestHandler):
         
         # SSE Endpoint - Server-Sent Events for real-time updates
         if self.path == '/events':
-            self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
             self.send_header('Cache-Control', 'no-cache')
             self.send_header('Connection', 'keep-alive')
@@ -474,13 +481,14 @@ class apihandler(BaseHTTPRequestHandler):
             log.debug("speakers: Getting speaker list")
             if zone is None:
                 log.warning("speakers: Zone is None, discovering speakers")
-                sonos = list(soco.discover())[0]
-                sonos = sonos.group.coordinator
-                zone = sonos.ip_address
-                log.info(f"speakers: Set zone to {zone}")
+                coordinator = find_coordinator()
+                if coordinator is not None:
+                    sonos = coordinator
+                    zone = sonos.ip_address
+                    log.info(f"speakers: Set zone to {zone}")
             
             speakers = {}
-            discovered = list(soco.discover())
+            discovered = discover_speakers()
             log.debug(f"speakers: Found {len(discovered)} speakers")
             current_zone = soco.SoCo(zone)
             log.debug(f"speakers: Current zone coordinator: {current_zone.group.coordinator.player_name} at {current_zone.group.coordinator.ip_address}")
@@ -620,10 +628,11 @@ class apihandler(BaseHTTPRequestHandler):
         elif self.path=='/toggle/shuffle':
             adapter.enqueue_toggle_shuffle()
         elif self.path== '/rescan':
-            # rescan/rediscover sonos system zones
-            sonos = list(soco.discover())[0]
-            sonos = sonos.group.coordinator
-            zone = sonos.ip_address
+            # rescan/rediscover sonos system zones (keep current zone if none found)
+            coordinator = find_coordinator()
+            if coordinator is not None:
+                sonos = coordinator
+                zone = sonos.ip_address
         elif self.path== '/sonos':
             s = {}
             s['household_id'] = sonos.household_id

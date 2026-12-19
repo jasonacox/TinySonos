@@ -125,7 +125,7 @@ class TestPlaybackCommands:
         # Pause it
         controller.command_queue.put(Command(CommandType.PAUSE))
         time.sleep(0.1)
-        assert mock_sonos.state == "PAUSED"
+        assert mock_sonos.state == "PAUSED_PLAYBACK"
         
         # Now play should resume
         controller.command_queue.put(Command(CommandType.PLAY))
@@ -139,7 +139,7 @@ class TestPlaybackCommands:
         controller.command_queue.put(Command(CommandType.PAUSE))
         time.sleep(0.2)
         
-        assert mock_sonos.state == "PAUSED"
+        assert mock_sonos.state == "PAUSED_PLAYBACK"
         assert mock_sonos.get_call_count('pause') == 1
     
     def test_stop_command(self, controller, mock_sonos):
@@ -220,9 +220,8 @@ class TestQueueManagement:
         time.sleep(0.2)
         
         queue = controller.get_queue()
-        assert len(queue) == 2
-        assert queue[0]['title'] == 'Song 1'
-        assert queue[1]['title'] == 'Song 2'
+        assert controller.get_playing()['title'] == 'Song 1'  # Auto-started
+        assert [song['title'] for song in queue] == ['Song 2']
     
     def test_add_album_invalid_id(self, controller, caplog):
         """Test adding non-existent album"""
@@ -249,8 +248,8 @@ class TestQueueManagement:
         time.sleep(0.2)
         
         queue = controller.get_queue()
-        assert len(queue) == 2
-        assert queue[0]['title'] == 'Song A'
+        assert controller.get_playing()['title'] == 'Song A'  # Auto-started
+        assert [song['title'] for song in queue] == ['Song B']
     
     def test_clear_queue(self, controller):
         """Test clearing queue"""
@@ -337,44 +336,48 @@ class TestSettingsToggle:
 
 
 class TestJukeboxFunctionality:
-    """Test automatic playback (jukebox mode)"""
-    
-    def test_track_ended_plays_next(self, controller, mock_sonos):
-        """Test track ending triggers next song"""
-        # Add two songs
-        controller.musicqueue.extend([
+    """Test automatic playback (jukebox mode), without the threads running"""
+
+    @pytest.fixture
+    def idle(self, mock_db, mock_db_songkey):
+        ctrl = PlaybackController(MockSonos(song_duration=None), mock_db, mock_db_songkey,
+                                  "localhost", 54000, "/test")
+        ctrl.state = "PLAYING"
+        return ctrl
+
+    def test_track_ended_plays_next(self, idle):
+        idle.musicqueue.extend([
             {'title': 'Song 1', 'path': 'http://test/1.mp3'},
             {'title': 'Song 2', 'path': 'http://test/2.mp3'}
         ])
-        
-        # Simulate track ending
-        controller.command_queue.put(Command(CommandType._TRACK_ENDED))
-        time.sleep(0.2)
-        
-        # Should auto-play next song
-        assert controller.get_playing()['title'] == 'Song 1'
-        assert len(controller.get_queue()) == 1
-    
-    def test_track_ended_with_empty_queue(self, controller):
-        """Test track ending with no songs queued"""
-        controller.playing = {'title': 'Last Song'}
-        
-        controller.command_queue.put(Command(CommandType._TRACK_ENDED))
-        time.sleep(0.2)
-        
-        # Should stop and clear playing
-        assert controller.get_playing() == {}
-        assert controller.get_state()['state'] == "STOPPED"
-    
-    def test_auto_play_statistics(self, controller):
-        """Test auto-play count is tracked"""
-        controller.musicqueue.append({'title': 'Test', 'path': 'http://test/1.mp3'})
-        
-        controller.command_queue.put(Command(CommandType._TRACK_ENDED))
-        time.sleep(0.2)
-        
-        stats = controller.get_stats()
-        assert stats['auto_plays'] == 1
+        idle._process_command(Command(CommandType._TRACK_ENDED))
+        assert idle.get_playing()['title'] == 'Song 1'
+        assert len(idle.get_queue()) == 1
+        assert idle.get_stats()['auto_plays'] == 1
+
+    def test_track_ended_with_empty_queue(self, idle):
+        idle.playing = {'title': 'Last Song'}
+        idle._process_command(Command(CommandType._TRACK_ENDED))
+        assert idle.get_playing() == {}
+        assert idle.get_state()['state'] == "STOPPED"
+
+    @pytest.mark.parametrize('state', ["PAUSED", "STOPPED"])
+    def test_track_ended_respects_user_command(self, idle, state):
+        idle.state = state
+        idle.musicqueue.append({'title': 'Song 1', 'path': 'http://test/1.mp3'})
+        idle._process_command(Command(CommandType._TRACK_ENDED))
+        assert idle.get_playing() == {}
+
+    def test_stale_monitor_commands_are_ignored(self, idle):
+        """A song end or pause seen before the user pressed Next must not affect the new song"""
+        idle.musicqueue.extend([{'title': t, 'path': f'http://test/{t}'} for t in 'ABC'])
+        seen = idle._epoch
+        idle._process_command(Command(CommandType.NEXT))
+        idle._process_command(Command(CommandType._TRACK_ENDED, data={'epoch': seen}))
+        idle._process_command(Command(CommandType._UPDATE_STATE,
+                                      data={'state': 'PAUSED', 'epoch': seen}))
+        assert idle.get_playing()['title'] == 'A'
+        assert idle.state == "PLAYING"
 
 
 class TestThreadSafety:
@@ -464,7 +467,8 @@ class TestSSECallbacks:
         time.sleep(0.2)
         
         assert len(called) >= 1
-        assert called[-1]['queuedepth'] == 2
+        # Both songs queued, then the first one auto-started
+        assert [data['queuedepth'] for data in called] == [2, 1]
     
     def test_state_changed_callback(self, controller):
         """Test state changed callback is called"""

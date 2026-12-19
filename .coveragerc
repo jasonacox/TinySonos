@@ -1,0 +1,10 @@
+[run]
+source = .
+omit =
+    tests/*
+    tools/*
+    venv/*
+
+[report]
+show_missing = True
+fail_under = 70

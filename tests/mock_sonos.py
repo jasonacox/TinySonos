@@ -65,7 +65,10 @@ class MockSonos:
     Simulates play_uri, stop, pause, volume, and event subscription.
     """
     
-    def __init__(self, ip_address="192.168.1.100", player_name="Test Speaker"):
+    def __init__(self, ip_address="192.168.1.100", player_name="Test Speaker",
+                 song_duration: Optional[float] = 0.5):
+        """song_duration: seconds until a song ends by itself (None = never)"""
+        self.song_duration = song_duration
         self.ip_address = ip_address
         self.player_name = player_name
         self.household_id = "test_household"
@@ -122,7 +125,8 @@ class MockSonos:
         self._emit_event({'transport_state': 'PLAYING'})
         
         # Simulate playback duration (short for testing)
-        self._start_playback_simulation(duration=0.5)
+        if self.song_duration is not None:
+            self._start_playback_simulation(duration=self.song_duration)
     
     def play(self):
         """Resume playback"""
@@ -134,9 +138,9 @@ class MockSonos:
     def pause(self):
         """Pause playback"""
         self.call_log.append(('pause',))
-        self.state = "PAUSED"
+        self.state = "PAUSED_PLAYBACK"  # What real speakers report
         self._stop_playback.set()
-        self._emit_event({'transport_state': 'PAUSED'})
+        self._emit_event({'transport_state': 'PAUSED_PLAYBACK'})
     
     def stop(self):
         """Stop playback"""
@@ -164,7 +168,7 @@ class MockSonos:
     def get_current_track_info(self):
         """Get current track information"""
         self.call_log.append(('get_current_track_info',))
-        return self.current_track_info.copy()
+        return {**self.current_track_info, 'uri': self.current_uri or ''}
     
     def clear_queue(self):
         """Clear Sonos queue"""
