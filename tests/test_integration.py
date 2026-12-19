@@ -6,9 +6,6 @@ Checks that all endpoints are properly wired.
 import os
 import sys
 
-# Force new controller enabled
-os.environ['USE_NEW_CONTROLLER'] = 'true'
-
 # Check imports work
 try:
     from src.controller import PlaybackController
@@ -36,12 +33,9 @@ except (Exception, SystemExit) as e:  # server.py exits when no speaker is found
 
 print("\n=== Integration Test Summary ===")
 print("✓ New controller architecture is importable")
-print("✓ Feature flag USE_NEW_CONTROLLER works")
 print("✓ All modules are properly structured")
 print("\nTo test the full server:")
 print("  1. Ensure Sonos speaker is available on network")
-print("  2. Run: USE_NEW_CONTROLLER=true python server.py")
+print("  2. Run: python server.py")
 print("  3. Test /next endpoint - should NOT skip songs anymore")
 print("  4. Check /stats endpoint for controller statistics")
-print("\nTo disable new controller:")
-print("  USE_NEW_CONTROLLER=false python server.py")

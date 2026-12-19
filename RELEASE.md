@@ -1,89 +1,43 @@
 # Release Notes
 
-## 📋 Future Development (TODO)
+## 📋 What's Next
 
-### High Priority
-- [ ] **FastAPI Migration**
-  - Migrate from http.server to FastAPI + Uvicorn
-  - Async/await support for better concurrency
-  - Automatic OpenAPI/Swagger documentation
-  - Pydantic models for request/response validation
-  - WebSocket support (can replace/complement SSE)
-  - Type hints and better IDE support
-  - Backward compatible endpoints during migration
+Ideas in rough order. Suggestions and pull requests are welcome.
 
-- [ ] **Enhanced Queue Management**
-  - Reorder songs in queue (drag-and-drop)
-  - Remove individual songs by index
-  - Save/load queue as playlist
-  - Queue history and restoration
+### Next
+- [ ] **Touch-first web page** for tablets and kitchen screens: large controls, clear cover art, a "now playing" view for the wall
+- [ ] **Search and Artists**: both menus are placeholders today
+- [ ] **Edit the queue**: remove a song, move it, play it next
+- [ ] **Keep the queue** when TinySonos restarts or is updated
+- [ ] **Jump within a song**: the progress bar only shows the position today
 
-- [ ] **Event-Driven Architecture Completion**
-  - Reduce polling frequency by improving SSE reliability
-  - Add WebSocket support for bidirectional communication
-  - Implement heartbeat mechanism for connection monitoring
+### Later
+- [ ] Sleep timer
+- [ ] Save the queue as a playlist, and edit playlists
+- [ ] Preload the next song in Sonos, for no gap at all
+- [ ] Health check for the container
 
-- [ ] **Comprehensive Testing**
-  - Automated integration tests for all endpoints
-  - End-to-end SSE event stream tests
-  - External source takeover scenario tests
-  - Edge case coverage (empty queue, network errors, etc.)
-
-### Medium Priority
-- [ ] **Search & Browse Enhancements**
-  - Artist browsing with album listings
-  - Advanced search with filters (year, genre, etc.)
-  - Search history and favorites
-  - "Now Playing" artist/album quick navigation
-
-- [ ] **Playlist Management**
-  - Create/edit/delete playlists via UI
-  - Smart playlists with auto-update rules
-  - Playlist import/export (M3U, Spotify, etc.)
-  - Collaborative playlists
-
-- [ ] **Authentication & Security**
-  - Multi-user support with authentication
-  - Role-based access control
-  - API rate limiting
-  - Secure token-based API access
-
-### Low Priority
-- [ ] **Advanced Features**
-  - Crossfade between tracks
-  - Equalizer controls
-  - Sleep timer
-  - Alarm/wake-up scheduling
-  - Podcast support
-
-- [ ] **API Improvements**
-  - REST API versioning (v2)
-  - GraphQL API option
-  - Swagger/OpenAPI documentation
-  - API client libraries (Python, JavaScript)
-
-- [ ] **Performance Optimization**
-  - Database indexing improvements
-  - Album art caching strategy
-  - Progressive loading for large libraries
-  - CDN support for media files
-
-### Infrastructure
-- [ ] **Production Deployment**
-  - Docker Compose with monitoring
-  - Kubernetes deployment templates
-  - Health check endpoints
-  - Metrics and observability (Prometheus/Grafana)
-
-- [ ] **Documentation**
-  - Video tutorials
-  - Troubleshooting guide expansion
-  - Architecture decision records (ADRs)
-  - Contributing guidelines
+### Under Consideration
+- [ ] Move the web server to FastAPI, with generated API documentation
+- [ ] Optional password for the web page and API
 
 ---
 
-## v0.1.2 - The Music Keeps Going (Current)
+## v0.1.3 - Move the Music (Current)
+
+### 🎵 Playback
+- **Switching zones moves the music**: the current song continues in the new zone where it was, and the previous zone stops. Before, the old zone played on and the new one started with the next song. If the music is paused, it stays silent until you press Play.
+
+### 🐛 Bug Fixes
+- `/rescan` keeps your zone as long as it answers. Before, it picked any speaker, and playback did not follow.
+- `/setzone` with a speaker that does not answer changes nothing.
+
+### 📚 Documentation
+- New README with a quick start, all settings and troubleshooting. Removed options that no longer exist from all documents.
+
+---
+
+## v0.1.2 - The Music Keeps Going
 
 ### 🎵 Playback
 - **No extra gap between songs**: the next song starts as soon as Sonos reports the end. Only a stop in the middle of a song is double-checked (v0.1.1 did that for every song, which added about 1 s).
@@ -176,6 +130,7 @@ This is a **major release** that introduces a revolutionary hyper-aggressive pla
 ### 🔄 Migration Notes
 - Existing installations automatically use new controller
 - Set `USE_NEW_CONTROLLER=false` to revert to legacy behavior if needed
+- Note: the legacy controller and `USE_NEW_CONTROLLER` are no longer part of TinySonos
 - All endpoints maintain backward compatibility
 
 ## v0.0.27

@@ -2,7 +2,7 @@
 
 ## Architecture Overview
 
-TinySonos uses a command-queue architecture to eliminate race conditions and provide reliable, skip-free playback. The system is built with four main components:
+TinySonos uses a command-queue architecture to eliminate race conditions and provide reliable, skip-free playback. The system is built with five main components:
 
 ### System Components
 
@@ -27,8 +27,7 @@ graph TB
 #### 1. **server.py** - HTTP Server & API Gateway
 - Handles all HTTP requests from web clients
 - Manages Server-Sent Events (SSE) for real-time updates
-- Routes commands to the adapter when USE_NEW_CONTROLLER=true
-- Falls back to legacy jukebox thread when USE_NEW_CONTROLLER=false
+- Routes commands to the adapter
 - Serves static web content and media files
 
 #### 2. **adapter.py** - Backward Compatibility Bridge
@@ -48,6 +47,11 @@ graph TB
 - Monitors Sonos hardware state (0.5s polling)
 - Implements "hyper-aggressive" takeover from external sources
 - Sends SSE callbacks when state changes
+
+#### 5. **zone.py** - Zone Keeper
+- Compares the speakers of the zone with the Sonos groups every 5 seconds
+- Plans how to add missing speakers again, or which speaker takes over; the controller carries it out
+- Leaves speakers alone that were moved to another group
 
 ### Request Flow
 
@@ -152,11 +156,11 @@ flowchart TD
 | | [GET /pause](#get-pause) | Pause playback |
 | | [GET /stop](#get-stop) | Stop playback |
 | | [GET /next](#get-next) | Skip to next song in queue |
-| | [GET /prev](#get-prev) | Go to previous song (Sonos native) |
+| | [GET /prev](#get-prev) | Play the current song from the start |
 | | [GET /disconnect](#get-disconnect) | Disconnect from current Sonos speaker |
 | **Volume Controls** | [GET /volume/{level}](#get-volumelevel) | Set volume to specific level (0-100) |
-| | [GET /volumeup](#get-volumeup) | Increase volume by 5 |
-| | [GET /volumedown](#get-volumedown) | Decrease volume by 5 |
+| | [GET /volumeup](#get-volumeup) | Increase volume by 1 |
+| | [GET /volumedown](#get-volumedown) | Decrease volume by 1 |
 | **Queue Management** | [GET /queue](#get-queue) | Get all songs in queue |
 | | [GET /queue/clear](#get-queueclear) | Clear all songs from queue |
 | **Playlist Operations** | [GET /playlists](#get-playlists) | List all available playlists |
@@ -176,9 +180,9 @@ flowchart TD
 | | [GET /speaker_vol/{ip}/{level}](#get-speaker_voliplevel) | Set volume for specific speaker |
 | **Toggle Controls** | [GET /toggle/repeat](#get-togglerepeat) | Toggle repeat mode |
 | | [GET /toggle/shuffle](#get-toggleshuffle) | Toggle shuffle mode |
-| **System Information** | [GET /stats](#get-stats) | Get controller statistics (NEW CONTROLLER ONLY) |
+| **System Information** | [GET /stats](#get-stats) | Get version and statistics |
 | | [GET /sonos](#get-sonos) | Get active Sonos speaker information |
-| | [GET /rescan](#get-rescan) | Reload music database |
+| | [GET /rescan](#get-rescan) | Look for Sonos speakers again |
 | **Database Operations** | [GET /db](#get-db) | Get entire music database (for debugging) |
 | | [GET /loaddb](#get-loaddb) | Reload database from disk |
 
@@ -342,14 +346,12 @@ Skip to next song in queue.
 **Critical:** This endpoint was prone to race conditions in the legacy architecture. The command-queue pattern ensures songs never skip.
 
 #### GET /prev
-Go to previous song (Sonos native function).
+Play the current song again from the start. After the queue has ended, play the last song again.
 
 **Response:**
 ```json
 {"Response": "OK"}
 ```
-
-**Note:** Uses Sonos's built-in previous functionality, not queue-based.
 
 #### GET /disconnect
 Disconnect from current Sonos speaker.
@@ -377,7 +379,7 @@ Set volume to specific level (0-100).
 ```
 
 #### GET /volumeup
-Increase volume by 5.
+Increase volume by 1.
 
 **Response:**
 ```json
@@ -385,7 +387,7 @@ Increase volume by 5.
 ```
 
 #### GET /volumedown
-Decrease volume by 5.
+Decrease volume by 1.
 
 **Response:**
 ```json
@@ -658,7 +660,7 @@ Get list of all Sonos speakers on network.
 ```
 
 #### GET /setzone/{ip}
-Set active Sonos speaker/zone.
+Set active Sonos speaker/zone. The current song moves to the new zone and continues where it was; the previous zone stops. If the speaker does not answer, the response has an `Error` and nothing changes.
 
 **Parameters:**
 - `ip` - Speaker IP address
@@ -739,42 +741,45 @@ Toggle shuffle mode.
 ### System Information
 
 #### GET /stats
-Get controller statistics (NEW CONTROLLER ONLY).
+Get version and statistics.
 
-**Response:**
+**Response (main fields):**
 ```json
 {
-    "commands_processed": 150,
-    "auto_plays": 45,
-    "state": "PLAYING",
-    "queue_depth": 5,
-    "uptime": 3600.5
+    "tinysonos": "0.1.3",
+    "soco": "0.33.0",
+    "gets": 1200,
+    "errors": 0,
+    "start": 1796084302,
+    "controller": {
+        "commands_processed": 150,
+        "errors": 0,
+        "songs_played": 52,
+        "auto_plays": 45
+    }
 }
 ```
 
-**Note:** Only available when USE_NEW_CONTROLLER=true.
-
 #### GET /sonos
-Get active Sonos speaker information.
+Get the identity of the Sonos system.
 
 **Response:**
 ```json
 {
-    "name": "Living Room",
-    "ip": "10.0.1.100",
-    "coordinator": true
+    "household_id": "Sonos_abc123",
+    "uid": "RINCON_000E58000001400"
 }
 ```
 
 #### GET /rescan
-Reload music database.
+Look for Sonos speakers again.
 
 **Response:**
 ```json
-{"Response": "OK"}
+{"Response": "OK", "zone": "10.0.1.100"}
 ```
 
-**Note:** Reloads `tinysonos.db` from disk.
+**Note:** The zone stays the same as long as it answers. If it does not, the music moves to another speaker. To reload the music database, use [/loaddb](#get-loaddb).
 
 ---
 
@@ -799,17 +804,7 @@ Reload database from disk.
 
 ## Environment Variables
 
-### USE_NEW_CONTROLLER
-Controls which architecture is used.
-
-**Values:**
-- `true` (default) - Use new command-queue architecture
-- `false` - Use legacy jukebox thread architecture
-
-**Example:**
-```bash
-USE_NEW_CONTROLLER=true python server.py
-```
+See [Settings](README.md#settings) for all variables.
 
 ### DROPPREFIX
 Comma-separated list of path prefixes to remove from file paths.
@@ -825,8 +820,8 @@ DROPPREFIX="/media,/mnt,/Volumes" python server.py
 
 ## Configuration Files
 
-### tinysonos.db
-JSON database containing music library metadata.
+### db.json
+Music library metadata, in the `MEDIAPATH` folder. Created by [PlexExportSongs.py](tools/README.md), together with the index files `db.added.json`, `db.albums.json`, `db.artists.json` and `db.songs.json`.
 
 **Structure:**
 ```json
@@ -848,8 +843,8 @@ JSON database containing music library metadata.
 }
 ```
 
-### tinysonos-songkey.db
-JSON index mapping song keys to album IDs.
+### db.songkey.json
+Index mapping song keys to album IDs.
 
 **Structure:**
 ```json
@@ -863,19 +858,13 @@ JSON index mapping song keys to album IDs.
 
 ## Error Handling
 
-All endpoints return JSON responses. Errors are logged and returned as:
+Endpoints return JSON, always with HTTP status `200`. Check the content for errors. For example, `/setzone/{ip}` returns:
 
 ```json
-{
-    "error": "Error description",
-    "Response": "ERROR"
-}
+{"Error": "10.0.1.100 does not answer"}
 ```
 
-HTTP status codes:
-- `200` - Success
-- `404` - Endpoint not found
-- `500` - Server error
+Commands such as `/play` and `/next` return `OK` when they are queued. Problems while carrying them out are in the server log.
 
 ---
 
@@ -898,49 +887,7 @@ HTTP status codes:
 
 ---
 
-## Migration Guide
-
-### From Legacy to New Controller
-
-The new controller is backward compatible. To migrate:
-
-1. **Enable new controller:**
-   ```bash
-   USE_NEW_CONTROLLER=true python server.py
-   ```
-
-2. **Test critical flows:**
-   - Load playlist (should auto-start)
-   - Click next (should not skip songs)
-   - Check /stats for controller health
-
-3. **Rollback if needed:**
-   ```bash
-   USE_NEW_CONTROLLER=false python server.py
-   ```
-
-### API Changes
-
-**New Endpoints:**
-- `/stats` - Controller statistics
-- `/location` now includes `sonos_state`
-
-**Changed Behavior:**
-- `/next` - More reliable, never skips songs
-- `/playlist/{name}` - Auto-starts if queue empty
-- `/addsong/*` - Auto-starts if queue empty
-- `/albumadd/*` - Auto-starts if queue empty
-
-**SSE Events:**
-All SSE events now originate from controller callbacks for consistent state.
-
----
-
 ## Troubleshooting
-
-### Songs Skip When Clicking Next
-**Cause:** Legacy architecture race condition  
-**Solution:** Ensure `USE_NEW_CONTROLLER=true`
 
 ### Queue Not Auto-Playing
 **Check:**
@@ -954,7 +901,7 @@ All SSE events now originate from controller callbacks for consistent state.
 **Check:**
 1. Queue has songs: `GET /queue`
 2. State is PLAYING: `GET /state`
-3. Monitor logs for "TAKING OVER" messages
+3. Look for "taking control" in the log
 
 ### SSE Events Not Received
 **Check:**
@@ -983,7 +930,7 @@ All SSE events now originate from controller callbacks for consistent state.
 
 ### For Testing
 
-1. **Test with USE_NEW_CONTROLLER=false** to verify backward compatibility
+1. **Run `python -m pytest`**; no speaker is needed
 2. **Monitor /stats endpoint** for command counts
 3. **Check SSE events** match API operations
 4. **Test external source takeover** with Alexa/Apple Music

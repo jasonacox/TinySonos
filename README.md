@@ -1,161 +1,114 @@
 # TinySonos
-Simple web service to control [Sonos](https://www.sonos.com/) speakers and play files from your local computer.
 
-**NEW in v0.1.0:** Hyper-aggressive playback controller that eliminates song skipping and ensures continuous music playback!
+[![Tests](https://github.com/jasonacox/TinySonos/actions/workflows/tests.yml/badge.svg)](https://github.com/jasonacox/TinySonos/actions/workflows/tests.yml)
+[![Docker](https://img.shields.io/docker/pulls/jasonacox/tinysonos)](https://hub.docker.com/r/jasonacox/tinysonos)
+[![License](https://img.shields.io/github/license/jasonacox/TinySonos)](LICENSE)
 
-<img width="800" alt="image" src="https://user-images.githubusercontent.com/836718/209888864-29897828-789f-477b-a1f8-77ecbf8552ad.png">
+A jukebox for your [Sonos](https://www.sonos.com/) speakers. TinySonos plays the music files you own, and you control it from any browser in the house: a tablet on the wall, a kitchen touch screen, a phone or a computer. No cloud and no account.
+
+<img width="800" alt="TinySonos control panel" src="https://user-images.githubusercontent.com/836718/209888864-29897828-789f-477b-a1f8-77ecbf8552ad.png">
+
+## Quick Start
+
+You need Sonos speakers, a folder with music, and a computer on the same network that runs Docker.
+
+```bash
+docker run -d \
+  --name tinysonos \
+  --network host \
+  --restart unless-stopped \
+  --user ${UID} \
+  -v /path/to/music:/media:ro \
+  -e MEDIAPATH=/media \
+  -e M3UPATH=/media \
+  -e DROPPREFIX=/media \
+  jasonacox/tinysonos
+```
+
+Change `/path/to/music` to your music folder, then open `http://<computer>:8001` on any device.
+
+Host networking lets TinySonos find the speakers. It works on Linux. On macOS and Windows, [run it with Python](#run-with-python) instead.
+
+**Update:** `docker pull jasonacox/tinysonos`, then `docker rm -f tinysonos`, then the command above again. The queue is kept in memory, so it is empty after an update.
 
 ## Features
 
-* **🎵 Hyper-Aggressive Playback** - Revolutionary command-queue architecture ensures seamless, continuous playback without skipping
-* **🎯 Supreme Master Mode** - Automatically takes control from external sources (Alexa, Apple Music) when you have songs queued
-* **Web-Based Control Panel** - Intuitive interface for controlling Sonos speakers with real-time updates
-* **Local Media Playback** - Stream audio files from your computer to Sonos
-* **Playlist Support** - Load and play M3U/M3U8 playlists
-* **Multi-Room Audio** - Join/unjoin speakers to create groups
-* **Volume Control** - Individual speaker and group volume management
-* **Album Browser** - Browse your music library by albums, artists, and recently added
-* **Plex Integration** - Export Plex playlists and metadata (see `tools/` directory)
-* **RESTful API** - Full API access for automation and integration
-* **Real-Time Updates** - Server-Sent Events (SSE) for instant UI updates
+- **Music that keeps going:** the next song starts as soon as one ends. If a speaker drops off the WiFi, the others play on and it is added again when it returns.
+- **Playlists and albums:** play M3U playlists, or browse albums with cover art.
+- **Rooms:** group speakers, set the volume for each one, and move the music to another room.
+- **Plays well with others:** pausing from the Sonos app or Alexa is respected, and speakers you move to another group are left alone.
+- **Live updates:** every open screen shows the same song, queue and volume.
+- **Simple API:** control everything with plain web requests. See [API.md](API.md).
 
-## What's New in v0.1.0
+When songs are queued and TinySonos is playing, it takes over from other sources, such as Apple Music, on its speakers. Press Pause or Stop to use the speakers for something else.
 
-### Playback Engine
-TinySonos now features a completely rewritten playback controller that:
-- **Eliminates Race Conditions**: Single-threaded command-queue ensures reliable operation
-- **Aggressive Auto-Play**: Monitors every 0.5 seconds to instantly queue the next song
-- **Takes Control**: Automatically stops external sources (Alexa, Apple Music) when you have songs queued
-- **Respects Your Commands**: Honors explicit stop/pause from UI while aggressively managing the queue
-- **Never Skips**: Robust architecture prevents the song skipping issues that plague native Sonos
+## Your Music
 
-### Enhanced UI/UX
-- Queue display shows currently playing track with ▶ icon
-- "Up Next" section clearly shows queued songs
-- Control panel buttons highlight current state
-- Playlist names display without .m3u8 extension
-- Album art updates more reliably
-- Speaker table auto-sizes to content
+| What | How |
+|------|-----|
+| **Playlists** | Put `.m3u` or `.m3u8` files in the `M3UPATH` folder. Plex, iTunes, VLC and others can export them. |
+| **Albums and cover art** | Export them from Plex with [`tools/PlexExportSongs.py`](tools/README.md) into the `MEDIAPATH` folder. |
+| **Plex playlists** | Export them with [`tools/PlexExportM3U.py`](tools/README.md). |
 
-### Developer Tools
-- New `tools/check_metadata.py` - Verify audio file metadata and embedded album art
-- Enhanced logging and statistics tracking
-- Feature flag system for safe rollback (`USE_NEW_CONTROLLER`)
+Playlists contain the paths of your files as the program that made them saw them. `DROPPREFIX` removes the part that does not match. For example, `/volume1/music/song.mp3` needs `DROPPREFIX=/volume1/music` if your music folder is `/volume1/music`.
 
-See [RELEASE.md](RELEASE.md) for complete changelog.
+## Settings
 
-## Requirements
+Set these as environment variables.
 
-* Python 3.7+
-* Sonos speakers on the same local network
-* Audio files accessible on your computer
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `MEDIAPATH` | `/Volumes/Plex` | Folder with your music and the exported album data |
+| `M3UPATH` | same as `MEDIAPATH` | Folder with playlists |
+| `DROPPREFIX` | `/media` | Start of the paths to remove, separated by commas |
+| `MEDIAHOST` | detected | Address that the speakers use to get the music from this computer |
+| `DEBUGMODE` | `False` | `True` logs every web request |
 
-## Setup
+| Port | Used for |
+|------|----------|
+| `8001` | Web page and API |
+| `54000` | Music files, requested by the speakers |
 
-Edit these variables in `server.py` or set in environment before running service:
-* `MEDIAPATH` - Root folder for all media files
-* `M3UPATH` - Location of M3U playlist files (defaults to MEDIAPATH)
-* `DROPPREFIX` - Comma-separated list of URL prefixes to remove from playlist paths (e.g., "/media,/mnt,/Volumes")
-* `USE_NEW_CONTROLLER` - Enable new playback controller (default: "true", set to "false" for legacy mode)
+## Run with Python
 
-Playlists are defined using the `m3u` / `m3u8` format (file extension). This format is used by Plex, iTunes, VLC Media Player, Windows Media Player, and many others. For TinySonos to find these, playlist files (*.m3u or *.m3u8) need to be in the MEDIAPATH root.
-
-## Local Development Setup
+Python 3.10 and 3.13 are tested.
 
 ```bash
-# Set paths (optional - edit defaults in server.py instead)
-export MEDIAPATH="/path/to/your/media"
-export M3UPATH="/path/to/your/playlists"
-
-# Create virtual environment and install dependencies
+git clone https://github.com/jasonacox/TinySonos.git
+cd TinySonos
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
 
-# Run server
+export MEDIAPATH="/path/to/music"
 python3 server.py
 ```
 
-**TinySonos Control Panel:** http://localhost:8001/
+## Troubleshooting
 
-**Ports:**
-* `8001` - API and web interface
-* `54000` - Media file server (used by Sonos to stream audio)
+| Problem | Try this |
+|---------|----------|
+| `No Sonos speakers found` | Put the computer on the same network as the speakers. With Docker, use `--network host` on Linux. |
+| Songs are queued but nothing plays | Look at `docker logs tinysonos`. If Sonos cannot get the music, allow port 54000 in the firewall, or set `MEDIAHOST` to this computer's address. |
+| Every song of a playlist is skipped | The paths do not match. Check `DROPPREFIX`. |
+| A song is always skipped | Sonos cannot play that file. Check it with [`tools/check_metadata.py`](tools/README.md). |
 
-## Plex Integration
+## How It Works
 
-TinySonos includes tools to export Plex playlists and metadata. See the [`tools/`](tools/) directory for:
+One thread, the [controller](src/controller.py), makes every change to the queue and playback, one command at a time. Two others only watch and report to it: one follows the current song, the other ([zone keeper](src/zone.py)) looks after missing and moved speakers. [API.md](API.md) has the details and all endpoints.
 
-* **check_metadata.py** - Verify audio file metadata and embedded album art (MP3, M4A, FLAC)
-* **PlexExportM3U.py** - Export Plex playlists to M3U format
-* **PlexExportSongs.py** - Export Plex metadata and album art for enhanced browsing
+## Contributing
 
-These tools are optional but enhance the TinySonos experience with album art and rich metadata.
-
-## API Endpoints
-
-TinySonos provides a RESTful API for automation and integration:
-
-**Playback Control:**
-* `/play`, `/pause`, `/stop` - Transport controls
-* `/next`, `/prev` - Track navigation
-* `/toggle/shuffle`, `/toggle/repeat` - Playback modes
-
-**Speaker Management:**
-* `/speakers` - List all speakers with status
-* `/setzone/{ip}` - Set coordinator zone
-* `/speaker_join/{ip}` - Join speaker to group
-* `/speaker_unjoin/{ip}` - Remove speaker from group
-* `/volume/{level}` - Set group volume (or `/volume/up`, `/volume/down`, `/volume/mute`)
-* `/speaker_vol/{ip}/{level}` - Set individual speaker volume
-
-**Library & Queue:**
-* `/listm3u` - List available playlists
-* `/playlist/{name}` - Load playlist into queue
-* `/albums/all`, `/albums/recent` - Browse albums
-* `/album/{id}` - Get album details
-* `/albumadd/{id}` - Add album to queue
-* `/addsong/{key}` - Add single song to queue
-* `/queue` - View current queue
-* `/queue/clear` - Clear queue
-
-**Status:**
-* `/current` - Currently playing track info
-* `/state` - Player state (playing/paused/stopped)
-* `/stats` - Server statistics
-
-## Docker Run [Optional]
-
-Run the Server as a Docker Container.  The container runs in host network mode so it can hear UDP multicast broadcast from Sonos devices. Make sure you update the media path, MEDIAPATH, M3UPATH and DROPPREFIX below to match your setup.
+Ideas, bug reports and pull requests are welcome. The tests need no speaker:
 
 ```bash
-docker run \
--d \
---network host \
--e MEDIAPATH='/media' \
--e M3UPATH='/media' \
--e DROPPREFIX='/media' \
--e USE_NEW_CONTROLLER='true' \
--v /media:/media:ro \
---name tinysonos \
---user ${UID} \
---restart unless-stopped \
-jasonacox/tinysonos
+python -m pytest
 ```
 
-## Architecture
-
-TinySonos v0.1.0 features a robust command-queue architecture:
-
-- **PlaybackController** - Single-threaded controller that manages all playback state and operations
-- **Command Queue** - Serializes all operations to eliminate race conditions
-- **Monitoring Thread** - Polls Sonos state every 0.5 seconds to detect song endings and auto-play next track
-- **Feature Flag** - `USE_NEW_CONTROLLER` environment variable enables instant rollback to legacy mode if needed
-
-The new architecture ensures reliable, continuous playback while respecting user commands (stop/pause) and aggressively taking control from external sources when you have songs queued.
+See [RELEASE.md](RELEASE.md) for what changed and what is planned.
 
 ## Credits
 
-* This project uses the python library `soco` to access the Sonos APIs. See this project at: https://github.com/SoCo/SoCo
-* This project was inspired by the `soco-cli` project that expanded on `soco` to demonstrated how using a simple HTTP server could provide local file access to Sonos.  See the project at: https://github.com/avantrec/soco-cli
-* Player UI code based on the great work by Annie Wu, https://github.com/anniedotexe/music-player with custom SVG Paths created at https://yqnn.github.io/svg-path-editor/ 
+- [SoCo](https://github.com/SoCo/SoCo), the Python library that talks to Sonos
+- [soco-cli](https://github.com/avantrec/soco-cli), which showed how a simple web server can play local files on Sonos
+- [music-player](https://github.com/anniedotexe/music-player) by Annie Wu, the basis of the player design
