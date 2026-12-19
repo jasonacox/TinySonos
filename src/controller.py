@@ -51,6 +51,7 @@ class TrackEndDetector:
     def reset(self):
         """Forget all samples."""
         self.remaining = None  # Seconds left in the song when last seen playing, if known
+        self.moved = True  # False if the song was only ever seen at 0:00
         self.last_state = None
         self.stopped_polls = 0
 
@@ -699,11 +700,16 @@ class PlaybackController:
 
         if playing and current_state == "PLAYING":
             position, duration = seconds(track.get('position')), seconds(track.get('duration'))
-            detector.remaining = duration - position if duration and position is not None else None
-            self._position = track.get('position')
+            if detector.last_state != "PLAYING" and detector.remaining is None:
+                detector.moved = position != 0
+            # Sonos goes back to 0:00 just before it reports the end of a song
+            if position != 0 or detector.remaining is None or detector.remaining > self.NEAR_END:
+                detector.moved = detector.moved or position != 0
+                detector.remaining = duration - position if duration and position is not None else None
+                self._position = track.get('position')
 
         # A song that never moved past 0:00 did not start, even if Sonos said PLAYING
-        started = detector.last_state == "PLAYING" and seconds(self._position) != 0
+        started = detector.last_state == "PLAYING" and detector.moved
         at_end = detector.remaining is not None and detector.remaining <= self.NEAR_END
         song_ended = detector.update(current_state, at_end)
 

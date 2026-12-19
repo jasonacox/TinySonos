@@ -495,3 +495,41 @@ def test_unfetched_song_gets_one_more_try(controller, sonos):
         wait_for(lambda: title(controller) == expected)
         seen_poll(sonos)
     assert tries == ['A', 'b', 'C', 'b', 'D', 'E']
+
+
+@pytest.mark.parametrize('repeat', [False, True])
+def test_position_goes_back_to_zero_at_the_end(controller, sonos, repeat, tmp_path):
+    """Seen on real speakers: PLAYING at 0:00 for a moment before STOPPED"""
+    (tmp_path / 'song.mp3').touch()
+    controller.mediapath = str(tmp_path)
+    controller.repeat = repeat
+    track = sonos.current_track_info
+    track.update(position='0:00:01', duration='0:00:12')
+    play(controller, sonos, 'AB')
+    controller.note_media_request('/A x.mp3')
+    track['position'] = '0:00:11'
+    seen_poll(sonos)
+    track['position'] = '0:00:00'
+    seen_poll(sonos)
+    controller.POLL_INTERVAL = 0.5
+    ended = time.monotonic()
+    sonos.state = "STOPPED"
+    wait_for(lambda: title(controller) == 'B')
+    assert time.monotonic() - ended < 0.3
+    assert queued(controller) == (['A', 'B'] if repeat else [])
+
+
+def test_song_that_stops_before_its_end_did_start(controller, sonos, tmp_path):
+    """A song that played for a while is never mistaken for a bad file"""
+    (tmp_path / 'song.mp3').touch()
+    controller.mediapath = str(tmp_path)
+    controller.repeat = True
+    track = sonos.current_track_info
+    track.update(position='0:01:00', duration='0:03:00')
+    play(controller, sonos, 'AB')
+    controller.note_media_request('/A x.mp3')
+    track['position'] = '0:00:00'
+    seen_poll(sonos)
+    sonos.state = "STOPPED"
+    wait_for(lambda: title(controller) == 'B')
+    assert 'A' in queued(controller)
