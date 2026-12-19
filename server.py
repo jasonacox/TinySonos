@@ -42,7 +42,7 @@ from queue import Empty
 from soco.events import event_listener
 import soco # type: ignore
 
-BUILD = "0.1.1"  # Fix: songs cut off mid-play by Sonos transport blips
+BUILD = "0.1.2"  # Fix: queue lost when the speaker or media server is unreachable
 
 # Defaults
 APIPORT = 8001

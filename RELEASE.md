@@ -83,7 +83,17 @@
 
 ---
 
-## v0.1.1 - No More Songs Cut Off Mid-Play (Current)
+## v0.1.2 - Keep the Queue When Songs Can't Play (Current)
+
+### 🐛 Bug Fixes
+- **The queue is no longer lost when the speaker is unreachable**: the next song waits and starts when the speaker is back. Stop and Pause pressed in the meantime are respected.
+- **The queue is kept when 3 songs in a row do not play**, e.g. when Sonos cannot reach the media server: playback stops and the log says why. A single bad song is still skipped.
+- **The queue is kept when the speaker has joined another group**: playback stops instead of trying every song.
+- **Play starts the queue** when no song is loaded.
+
+---
+
+## v0.1.1 - No More Songs Cut Off Mid-Play
 
 ### 🐛 Bug Fixes
 - **Songs no longer end abruptly** (#4): buffering or a brief `STOPPED` blip used to start the next song. A song now ends only when Sonos stays `STOPPED` for 3 consecutive checks (about 1.5 s).
