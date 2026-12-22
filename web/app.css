@@ -107,6 +107,8 @@ input[type=range]::-moz-range-thumb { width: 30px; height: 30px; border: 0; bord
 .row .open { flex: 1; display: flex; align-items: center; text-align: left; min-height: 52px; }
 .row .open .text { margin-left: 12px; }
 .row .text b, .row .text small { overflow: hidden; text-overflow: ellipsis; }
+#library.waiting { pointer-events: none; }
+#library.waiting #found-songs { opacity: .45; }
 .pane .chip.wide { width: 100%; justify-content: center; margin-top: 14px; }
 .thumb { width: 52px; border-radius: 10px; flex: none; }
 .empty { color: var(--muted); padding: 24px 0; }

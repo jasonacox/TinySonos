@@ -29,6 +29,7 @@ Ideas in rough order. Suggestions and pull requests are welcome.
 
 ### 🐛 Bug Fixes
 - A file that Sonos cannot play is now also skipped if it was added as a single song. Before, TinySonos tried it again and again.
+- New music is picked up correctly while a Plex export is still writing its files.
 
 ### 🔧 API
 - `/search/{text}` finds songs.

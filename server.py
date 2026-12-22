@@ -123,7 +123,8 @@ db_albums = {}
 db_artists = {}
 db_songs = {}
 db_songkey = {}
-db_filetime = 0
+db_filetime = 0     # Times of the loaded files, 0 to load them again
+db_lock = threading.Lock()
 song_index = SongIndex({})
 
 # Global Variables
@@ -234,32 +235,38 @@ def detect_ip_address():
     return ip_address
 
 def load_db():
-    """ Load database and index """
+    """
+    Load the music database if one of its files changed. An export writes them
+    one after the other, so all of them are compared.
+    """
     global db, db_added, db_albums, db_artists, db_songs, db_songkey, db_filetime, song_index
-    try:
-        filetime = os.path.getmtime("%s/db.json" % MEDIAPATH)
-        if filetime > db_filetime:
+    names = ("db", "db.added", "db.albums", "db.artists", "db.songs", "db.songkey")
+    with db_lock:  # Several pages can ask at the same time
+        try:
+            filetime = [os.path.getmtime("%s/%s.json" % (MEDIAPATH, name)) for name in names]
+            if filetime == db_filetime:
+                return
             log.info("Loading song metabase")
+            loaded = []
+            for name in names:
+                with open("%s/%s.json" % (MEDIAPATH, name)) as f:
+                    loaded.append(json.load(f))
+            index = SongIndex(loaded[0])
+        except OSError:
+            log.info("Error loading song metabase data.")
+            return  # Try again next time
+        except Exception as e:
+            # Not complete, e.g. while an export is writing it. Keep the old one until it changes.
+            log.warning(f"Song metabase is not valid: {e}")
             db_filetime = filetime
-            f = open("%s/db.json" % MEDIAPATH)
-            db = json.load(f)
-            f = open("%s/db.added.json" % MEDIAPATH)
-            db_added = json.load(f)
-            f = open("%s/db.albums.json" % MEDIAPATH)
-            db_albums = json.load(f)
-            f = open("%s/db.artists.json" % MEDIAPATH)
-            db_artists = json.load(f)
-            f = open("%s/db.songs.json" % MEDIAPATH)
-            db_songs = json.load(f)
-            f = open("%s/db.songkey.json" % MEDIAPATH)
-            db_songkey = json.load(f)
-            # Loading replaces these dicts, so hand the new ones to the controller
-            controller.db = db
-            controller.db_songkey = db_songkey
-            song_index = SongIndex(db)
-            log.info("DB Loaded: %d albums, %d songs, %d artists" % (len(db_albums), len(db_songs), len(db_artists)))
-    except:
-        log.info("Error loading song metabase data.")
+            return
+        db, db_added, db_albums, db_artists, db_songs, db_songkey = loaded
+        song_index = index
+        db_filetime = filetime
+        # Loading replaces these dicts, so hand the new ones to the controller
+        controller.db = db
+        controller.db_songkey = db_songkey
+        log.info("DB Loaded: %d albums, %d songs, %d artists" % (len(db_albums), len(db_songs), len(db_artists)))
 
 # Determine my Hostname
 if MEDIAHOST is None:
@@ -740,32 +747,32 @@ class apihandler(BaseHTTPRequestHandler):
         elif self.path.startswith('/addsong/'):
             # Load single song into queue - key in URI
             key = self.path.split('/addsong/')[1]
-            albumtracks = db[str(db_songkey[key][0])]['tracks']
-            for track in albumtracks:
-                if albumtracks[track]['key'] == key:
-                    item = albumtracks[track]
-                    break
-            log.debug(item)
-            song = {}
-            song['id'] = item['key']
-            song['title'] = item['song']
-            song['artist'] = item['artist']
-            song['length'] = item['length']
-            song['album'] = db[str(db_songkey[key][0])]['title']
-            # One slash, or the controller does not recognize the file when Sonos asks for it
-            song['path'] = "http://%s:%d/%s" % (MEDIAHOST,
-                MEDIAPORT, requests.utils.quote(item['path'][0].lstrip('/')))
-            album_art = None
-            song['akey'] = db_songkey[key][0]
-            song['skey'] = key
-            if song['akey'] and os.path.isfile("%s/album-art/%s.png" % (MEDIAPATH, song['akey'])):
-                album_art = "http://%s:%d/album-art/%s.png" % (MEDIAHOST,
-                    MEDIAPORT, song['akey'])
-            song['album_art'] = album_art
+            albumtracks = db.get(str(db_songkey.get(key, [None])[0]), {}).get('tracks', {})
+            item = next((track for track in albumtracks.values() if track.get('key') == key), None)
+            if item is None:
+                message = json.dumps({"Error": f"Song {key} not found"})
+            else:
+                log.debug(item)
+                song = {}
+                song['id'] = item['key']
+                song['title'] = item['song']
+                song['artist'] = item['artist']
+                song['length'] = item['length']
+                song['album'] = db[str(db_songkey[key][0])]['title']
+                # One slash, or the controller does not recognize the file when Sonos asks for it
+                song['path'] = "http://%s:%d/%s" % (MEDIAHOST,
+                    MEDIAPORT, requests.utils.quote(item['path'][0].lstrip('/')))
+                album_art = None
+                song['akey'] = db_songkey[key][0]
+                song['skey'] = key
+                if song['akey'] and os.path.isfile("%s/album-art/%s.png" % (MEDIAPATH, song['akey'])):
+                    album_art = "http://%s:%d/album-art/%s.png" % (MEDIAHOST,
+                        MEDIAPORT, song['akey'])
+                song['album_art'] = album_art
             
-            adapter.enqueue_add_songs([song])
+                adapter.enqueue_add_songs([song])
             
-            message = json.dumps({"Response": "Added 1 Song"})
+                message = json.dumps({"Response": "Added 1 Song"})
         elif self.path.startswith('/playfile/'):
             # Load single song into queue - file in URI
             # TODO: Add other details

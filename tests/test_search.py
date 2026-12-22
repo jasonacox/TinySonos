@@ -3,6 +3,7 @@ Tests for the song search.
 """
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -26,6 +27,7 @@ def index():
         '1': album('Evening', 'Beyoncé', ('Halo', None), ('Love On Top', None), ('Crazy in Love', None)),
         '2': album('Hits', 'Various', ('Love', 'John Lennon'), ('Don’t Stop', 'Fleetwood Mac'),
                    ('All You Need Is Love', 'The Beatles'), ('T.N.T.', 'AC/DC')),
+        '4': album('Signs', '!!!', ('+', 'Ed Sheeran'), ('Me and Giuliani', None)),
         '3': album('東京', '椎名林檎', ('丸ノ内サディスティック', None)),
     })
 
@@ -46,7 +48,7 @@ def titles(index, text, **options):
     ('内サ', ['丸ノ内サディスティック']),
     ('evening', []),    # Albums are found by the page
     ('nothing like this', []),
-    ('', []), (' ', []), ('?!', []), ('.*', []),
+    ('', []), (' ', []), ('?!', []), ('.*', []), ('+', ['+']), ('!!!', ['Me and Giuliani']),
 ])
 def test_search(index, text, expected):
     assert titles(index, text) == expected
@@ -84,11 +86,31 @@ def test_single_song_is_recognized_when_sonos_fetches_it(server, get):  # noqa: 
     assert server.controller._was_fetched(song)
 
 
+def test_library_that_is_being_exported(server, get, media):  # noqa: F811
+    """The export writes the files one after the other; nothing gets lost and nothing breaks"""
+    data, keys = (json.loads((media / name).read_text()) for name in ('db.json', 'db.songkey.json'))
+    data['1']['tracks']['3'] = {'song': 'Brand New', 'artist': 'A', 'length': 1, 'key': 'k3', 'path': ['/3.mp3']}
+
+    (media / 'db.json').write_text(json.dumps(data)[:-5])       # Half written
+    os.utime(media / 'db.json', (2e9, 2e9))
+    assert get('/search/song')['total'] == 2                    # Still the old library
+
+    (media / 'db.json').write_text(json.dumps(data))
+    os.utime(media / 'db.json', (2e9 + 1, 2e9 + 1))
+    assert get('/search/brand')['total'] == 1
+    assert 'not found' in get('/addsong/k3')['Error']           # Its key comes later
+
+    (media / 'db.songkey.json').write_text(json.dumps({**keys, 'k3': ['1']}))
+    os.utime(media / 'db.songkey.json', (2e9 + 2, 2e9 + 2))
+    get('/search/brand')
+    assert get('/addsong/k3') == {'Response': 'Added 1 Song'}
+
+
 @pytest.mark.skipif(not shutil.which('node'), reason='needs Node.js')
 def test_page_and_server_simplify_text_the_same_way():
-    texts = ['Beyoncé', 'Don’t Stop', "Don't  Stop!", 'AC/DC', 'T.N.T.', 'Sigur Rós – Hoppípolla', '丸ノ内サ', 'a_b', '¿Qué?', '(What’s) Up…', '']
+    texts = ['Beyoncé', 'Don’t Stop', "Don't  Stop!", 'AC/DC', 'T.N.T.', 'Sigur Rós – Hoppípolla', '丸ノ内サ', 'a_b', '¿Qué?', '(What’s) Up…', '', '+', ' !!! ', '=', '...', '÷']
     script = (Path(__file__).resolve().parents[1] / 'web' / 'app.js').read_text()
-    function = re.search(r'const fold = .*?\.trim\(\);', script, re.S).group(0)
+    function = re.search(r'const fold = .*?\n\};', script, re.S).group(0)
     code = f'{function} console.log(JSON.stringify({json.dumps(texts)}.map(fold)))'
     output = subprocess.run(['node', '-e', code], check=True, capture_output=True, text=True).stdout
     assert json.loads(output) == [fold(text) for text in texts]

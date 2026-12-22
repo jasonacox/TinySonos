@@ -331,7 +331,8 @@ function loadLibrary() {
         playlists = lists.sort((a, b) => a.localeCompare(b));
         recent = latest.slice(0, 12);
         albums = all.sort((a, b) => String(a.title).localeCompare(String(b.title)));
-        showLibrary();
+        songs.for = '';         // Search the new library, if there is a search
+        find();
     }).catch(quiet);        // Tried again by the timer below
 }
 
@@ -339,10 +340,13 @@ const albumTiles = list => list.map(album => `<button data-album="${esc(album.ke
 const playlistName = file => file.replace(/\.m3u8?$/i, '');
 
 // Compare text without upper case, accents and punctuation. The server does the same for songs (src/search.py).
-const fold = value => String(value === null || value === undefined ? '' : value)
-    .normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
-    .replace(/['\u2019\u2018`.]/g, '')
-    .replace(/[\u0000-\u002f\u003a-\u0040\u005b-\u0060\u007b-\u00bf\u2010-\u2027\u3000-\u303f]+/g, ' ').trim();
+const fold = value => {
+    const plain = String(value === null || value === undefined ? '' : value)
+        .normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const words = plain.replace(/['\u2019\u2018`.]/g, '')
+        .replace(/[\u0000-\u002f\u003a-\u0040\u005b-\u0060\u007b-\u00bf\u2010-\u2027\u3000-\u303f]+/g, ' ').trim();
+    return words || plain.trim();       // Some names are only punctuation, like "+"
+};
 
 const FEW_SONGS = 6;        // Shown at first, so that the albums stay in view
 let songs = {for: '', list: [], total: 0, all: false, failed: false};
@@ -351,28 +355,32 @@ let songs = {for: '', list: [], total: 0, all: false, failed: false};
 function find() {
     const typed = $('find').value.trim(), wanted = fold(typed);
     $('find-clear').hidden = !$('find').value;
-    $('music').scrollTop = 0;
     clearTimeout(find.timer);
     if (!wanted) songs = {for: '', list: [], total: 0, all: false, failed: false};
-    else if (wanted !== songs.for) {
+    const waiting = wanted && (wanted !== songs.for || songs.failed);
+    if (waiting) {
         find.timer = setTimeout(() => {
             const done = result => {
                 if (fold($('find').value) !== wanted) return;   // Typed on meanwhile
                 songs = Object.assign({for: wanted, all: false, failed: false}, result);
                 showLibrary();
+                $('library').classList.remove('waiting');
+                if (songs.failed) find.timer = setTimeout(find, 4000);
             };
             api('search/' + encodeURIComponent(typed)).then(data => done({list: data.songs, total: data.total}))
                 .catch(() => done({list: [], total: 0, failed: true}));
-        }, 250);
+        }, songs.failed ? 0 : 250);
     }
     showLibrary();
+    // The answer moves the list, so a tap could hit the wrong song. Take none until it is here.
+    $('library').classList.toggle('waiting', !!waiting && !songs.failed);
 }
 
 const foundSongs = () => {
     const shown = songs.all ? songs.list : songs.list.slice(0, FEW_SONGS);
-    return `<h2>Songs</h2>${shown.map(song => `<div class="row"><button class="open" data-album="${esc(song.albumkey)}"><span class="thumb square">${cover(song.thumbfile)}</span>${text(song.title, [song.artist, song.album, songLength(song)].filter(Boolean).join(' \u00b7 '))}</button><button class="round" data-add="addsong/${esc(encodeURIComponent(song.key))}" data-name="${esc(song.title)}" data-stay aria-label="Add ${esc(song.title)}">${icon('plus')}</button></div>`).join('')}` +
+    return `<div id="found-songs"><h2>Songs</h2>${shown.map(song => `<div class="row"><button class="open" data-album="${esc(song.albumkey)}"><span class="thumb square">${cover(song.thumbfile)}</span>${text(song.title, [song.artist, song.album, songLength(song)].filter(Boolean).join(' \u00b7 '))}</button><button class="round" data-add="addsong/${esc(encodeURIComponent(song.key))}" data-name="${esc(song.title)}" data-stay aria-label="Add ${esc(song.title)}">${icon('plus')}</button></div>`).join('')}` +
         (shown.length < songs.list.length ? `<button class="chip wide" id="all-songs">Show ${songs.total > songs.list.length ? 'the first ' + songs.list.length : 'all ' + songs.total} songs</button>` : '') +
-        (songs.all && songs.total > songs.list.length ? `<p class="empty">There are ${songs.total} songs. Type more to find the others.</p>` : '');
+        (songs.all && songs.total > songs.list.length ? `<p class="empty">There are ${songs.total} songs. Type more to find the others.</p>` : '') + '</div>';
 };
 
 let matching = [];      // Albums in the list, of which the first ones are drawn
@@ -386,7 +394,7 @@ function showLibrary() {
     if (!wanted && recent.length && matching.length > recent.length) html += `<h2>Recently added</h2><div class="albums">${albumTiles(recent)}</div>`;
     if (songs.list.length) html += foundSongs();        // The previous ones stay until the new ones are here
     if (matching.length) html += `<h2>${wanted ? 'Albums' : 'All albums'}</h2><div class="albums" id="all-albums"></div>`;
-    if (songs.failed) html += '<p class="empty">The songs could not be searched. Please try again.</p>';
+    if (songs.failed) html += '<p class="empty">The songs could not be searched. Trying again\u2026</p>';
     if (!html) {
         html = albums === null || songs.for !== wanted ? `<p class="empty">${wanted ? 'Searching' : 'Loading'}\u2026</p>`
             : wanted ? `<div class="empty"><b>Nothing found</b>No song, album, artist or playlist matches \u201c${esc(typed)}\u201d.</div>`
@@ -582,7 +590,7 @@ document.addEventListener('click', event => {
         if (!('stay' in data)) closeSheet();
     } else if (data.send) {
         closeSheet();
-        send(data.send).then(() => { toast(data.say); if (data.send === 'loaddb') loadLibrary(); refresh(); }).catch(quiet);
+        send(data.send).then(() => { toast(data.say); if (data.send === 'loaddb') { libraryKey = ''; loadLibrary(); } refresh(); }).catch(quiet);
     }
 });
 document.addEventListener('keydown', event => {
@@ -599,7 +607,7 @@ $('rooms').addEventListener('input', event => {
     sendVolume(`speaker_vol/${room.ip}/`, room.volume);
     updateLater();
 });
-$('find').addEventListener('input', find);
+$('find').addEventListener('input', () => { $('music').scrollTop = 0; find(); });
 $('find').addEventListener('keydown', event => { if (event.key === 'Enter') $('find').blur(); });   // Hide the keyboard
 document.addEventListener('scroll', event => {
     // The panes scroll on tablets, the page itself on phones

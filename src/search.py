@@ -15,7 +15,8 @@ def fold(text) -> str:
     """
     text = unicodedata.normalize('NFKD', str(text or ''))
     text = ''.join(c for c in text if not unicodedata.combining(c)).casefold()
-    return re.sub(r'[\W_]+', ' ', re.sub("['’‘`.]", '', text)).strip()
+    words = re.sub(r'[\W_]+', ' ', re.sub("['’‘`.]", '', text)).strip()
+    return words or text.strip()  # Some names are only punctuation, like "+"
 
 
 class SongIndex:
