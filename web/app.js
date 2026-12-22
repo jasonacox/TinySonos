@@ -1,0 +1,636 @@
+/*
+ TinySonos - touch-first page.
+
+ Live updates arrive as server-sent events; slow polling covers what they miss.
+ Written without optional chaining, replaceAll and other recent syntax, so that
+ it also runs in the old browsers of kitchen appliances.
+*/
+'use strict';
+(function () {
+
+const $ = id => document.getElementById(id);
+const esc = text => String(text === null || text === undefined ? '' : text)
+    .replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+
+const LIBRARY_AGE = 15 * 60;    // Seconds until an open page looks for new music
+const PAGE_SIZE = 60;       // Albums or songs added to a list at a time
+const VOLUME_STEP = 2;
+const EMPTY = {title: '', artist: '', album: '', art: '', position: 0, duration: 0};
+
+// What the page knows
+let state = {state: 'STOPPED', repeat: false, shuffle: false, volume: 0, zone: null};
+let now = Object.assign({}, EMPTY);
+let external = false;       // Something is playing that is not our current song
+let otherApp = false;       // ... and it comes from another app
+let lastOurs = {};
+let rooms = [];
+let albums = null, recent = [], playlists = [];     // albums is null until loaded
+let tab = 'music';
+let live = false;           // Server-sent events are connected
+
+// ---------------------------------------------------------------------------
+// Drawing helpers
+// ---------------------------------------------------------------------------
+
+const SOLID = {
+    play: 'M7 4.500v15a1 1 0 0 0 1.500.860l12-7.500a1 1 0 0 0 0-1.720l-12-7.500A1 1 0 0 0 7 4.500z',
+    pause: 'M6.500 4h2A1.500 1.500 0 0 1 10 5.500v13A1.500 1.500 0 0 1 8.500 20h-2A1.500 1.500 0 0 1 5 18.500v-13A1.500 1.500 0 0 1 6.500 4zM15.500 4h2A1.500 1.500 0 0 1 19 5.500v13a1.500 1.500 0 0 1-1.500 1.500h-2a1.500 1.500 0 0 1-1.500-1.500v-13A1.500 1.500 0 0 1 15.500 4z',
+    next: 'M4 5.500v13a1 1 0 0 0 1.500.800L16 13v5.500a1.500 1.500 0 0 0 3 0v-13a1.500 1.500 0 0 0-3 0V11L5.500 4.700A1 1 0 0 0 4 5.500z',
+    prev: 'M20 5.500v13a1 1 0 0 1-1.500.800L8 13v5.500a1.500 1.500 0 0 1-3 0v-13a1.500 1.500 0 0 1 3 0V11l10.500-6.300a1 1 0 0 1 1.500.800z'
+};
+const LINE = {
+    shuffle: 'M3 7h4l10 10h4M3 17h4l3-3M14 10l3-3h4M18 4l3 3-3 3M18 14l3 3-3 3',
+    repeat: 'M17 3l4 4-4 4M21 7H8a5 5 0 0 0-5 5M7 21l-4-4 4-4M3 17h13a5 5 0 0 0 5-5',
+    speaker: 'M7 3h10a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM12 7.500v.010M12 18a3.500 3.500 0 1 0 0-7 3.500 3.500 0 0 0 0 7z',
+    minus: 'M5 12h14', plus: 'M12 5v14M5 12h14', here: 'M4 12h14M13 6l6 6-6 6',
+    find: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',
+    wall: 'M3 5h18v12H3zM9 21h6',
+    more: 'M4 7h16M4 12h16M4 17h16',
+    list: 'M4 6h11M4 11h11M4 16h6M17 18a2.500 2.500 0 1 1-2.500-2.500A2.500 2.500 0 0 1 17 18zM17 18V8l4 1.500',
+    note: 'M9 18a3 3 0 1 1-3-3 3 3 0 0 1 3 3zM9 18V5l11-2v13M20 16a3 3 0 1 1-3-3 3 3 0 0 1 3 3z'
+};
+const icon = name => SOLID[name]
+    ? `<svg class="solid" viewBox="0 0 24 24" aria-hidden="true"><path d="${SOLID[name]}"/></svg>`
+    : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${LINE[name]}"/></svg>`;
+
+// Covers from the library come through this server, so that app.js may read their colours
+const coverUrl = path => {
+    const own = /\/album-art\/\d+\.png$/.exec(path || '');
+    return own ? own[0] : (path || '');
+};
+const cover = path => coverUrl(path)
+    ? `<img src="${esc(coverUrl(path))}" alt="" loading="lazy">` : icon('note');
+
+// A cover that does not load becomes a note. Image errors do not bubble, so listen on the way down.
+document.addEventListener('error', event => {
+    if (event.target.tagName === 'IMG') event.target.outerHTML = icon('note');
+}, true);
+
+const clockTime = seconds => {
+    seconds = Math.max(0, Math.floor(seconds));
+    const h = Math.floor(seconds / 3600), m = Math.floor(seconds % 3600 / 60), s = ('0' + seconds % 60).slice(-2);
+    return h ? `${h}:${('0' + m).slice(-2)}:${s}` : `${m}:${s}`;
+};
+const toSeconds = value => {                    // 200, "200", "3:20" or "0:03:20"
+    const parts = String(value === null || value === undefined ? '' : value).split(':').map(Number);
+    return parts.some(isNaN) ? 0 : parts.reduce((total, part) => total * 60 + part, 0);
+};
+const fileName = path => {                       // For songs without a title
+    const name = String(path || '').split('/').pop().replace(/\.\w+$/, '');
+    try { return decodeURIComponent(name); } catch (e) { return name; }
+};
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+function toast(text) {
+    $('toast').textContent = text;
+    $('toast').classList.add('show');
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(() => $('toast').classList.remove('show'), 2600);
+}
+
+function fillSlider(slider) {
+    slider.style.setProperty('--fill', 100 * slider.value / slider.max + '%');
+}
+
+// ---------------------------------------------------------------------------
+// Server
+// ---------------------------------------------------------------------------
+
+function api(path) {
+    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 15000));
+    return Promise.race([fetch('/' + path).then(response => response.json()), timeout]);
+}
+
+// Send a command and say so if it did not reach the server
+function send(path) {
+    return api(path).then(answer => {
+        const error = answer && (answer.Error || (/^Error/.test(answer.Response) && answer.Response));
+        if (error) throw new Error(error);
+        return answer;
+    }).catch(error => {
+        console.error(path, error);
+        toast('That did not work. Please try again.');
+        throw error;
+    });
+}
+const quiet = () => {};     // For send(): the user has been told already
+
+let failures = 0;
+function reachable(ok) {
+    failures = ok ? 0 : failures + 1;
+    if (failures === 0) { $('banner').hidden = true; return; }
+    if (failures < 2) return;
+    api('queuedepth').then(() => 'The speakers are not answering. Looking for them\u2026',
+                           () => 'TinySonos is not answering. Trying again\u2026')
+        .then(text => { $('banner').textContent = text; $('banner').hidden = failures === 0; });
+}
+
+// ---------------------------------------------------------------------------
+// Now playing
+// ---------------------------------------------------------------------------
+
+function showNow() {
+    const playing = external || state.state === 'PLAYING';
+    $('title').textContent = now.title || 'Nothing playing';
+    const about = [now.artist, now.album].filter(Boolean).join(' \u00b7 ');
+    $('artist').textContent = external && otherApp ? ['From another app', about].filter(Boolean).join(' \u00b7 ') : about;
+    if ($('art').dataset.src !== now.art) {
+        $('art').dataset.src = now.art;
+        $('art').innerHTML = cover(now.art);
+        useColours(coverUrl(now.art));
+    }
+    $('play').innerHTML = icon(playing ? 'pause' : 'play');
+    $('play').setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    ['shuffle', 'repeat'].forEach(name => $(name).setAttribute('aria-pressed', String(!!state[name])));
+    showPosition();
+    showWall();
+}
+
+function showPosition() {
+    const known = now.duration > 0;
+    $('progress').firstElementChild.style.width = known ? Math.min(100, 100 * now.position / now.duration) + '%' : '0';
+    $('progress').setAttribute('aria-valuenow', known ? Math.round(100 * now.position / now.duration) : 0);
+    $('elapsed').textContent = now.title ? clockTime(now.position) : '';
+    $('remaining').textContent = known ? '-' + clockTime(now.duration - now.position) : '';
+}
+
+function showWall() {
+    if ($('wall').hidden) return;
+    const time = new Date().toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}).replace(/\s?[ap]\.?m\.?/i, '');
+    const key = [time, now.title, now.artist, now.art].join('|');
+    if ($('wall').dataset.key === key) return;
+    $('wall').dataset.key = key;
+    $('wall').innerHTML = `<div class="square">${cover(now.art)}</div><div><time>${esc(time)}</time><h2>${esc(now.title)}</h2><p>${esc(now.artist)}</p></div>`;
+}
+
+const samePath = (a, b) => {
+    try { return decodeURIComponent(a) === decodeURIComponent(b); } catch (e) { return a === b; }
+};
+
+// Title of something played by another app: often only in the metadata
+function fromMetadata(track) {
+    const read = (xml, tag) => { const found = xml.getElementsByTagName(tag)[0]; return found ? found.textContent : ''; };
+    const xml = new DOMParser().parseFromString(track.metadata || '<none/>', 'text/xml');
+    return {
+        title: track.title || read(xml, 'dc:title'),
+        artist: track.artist || read(xml, 'dc:creator'),
+        album: track.album || read(xml, 'upnp:album'),
+        art: track.album_art || ''
+    };
+}
+
+let mismatches = 0;
+function loadNow() {
+    return Promise.all([api('playing'), api('current')]).then(([ours, track]) => {
+        const answered = 'uri' in track;        // Without a speaker, the server sends a placeholder
+        reachable(answered);
+        const mismatch = track.state === 'PLAYING' && track.uri && !samePath(track.uri, ours.path || '');
+        mismatches = mismatch ? mismatches + 1 : 0;
+        // Between two of our songs, Sonos can report the previous one for a moment
+        external = mismatch && (!ours.path || state.state !== 'PLAYING' || mismatches > 1);
+        const position = {position: toSeconds(track.position), duration: toSeconds(track.duration)};
+        // A file from our media server is ours, also when the queue has ended and the server forgot it
+        otherApp = external && !/^https?:\/\/[^/]+:54000\//.test(track.uri);
+        if (ours.path) lastOurs = ours;
+        if (external && !otherApp) ours = samePath(track.uri, lastOurs.path || '') ? lastOurs : {path: track.uri};
+        if (otherApp) now = Object.assign(fromMetadata(track), position);
+        else if (ours.path) {
+            now = Object.assign({title: ours.title || fileName(ours.path), artist: ours.artist || '', album: ours.album || '',
+                                 art: ours.album_art || ''}, answered && (!mismatch || external) ? position : {position: 0, duration: toSeconds(ours.length)});
+        } else now = Object.assign({}, EMPTY);
+        showNow();
+    }).catch(() => reachable(false));
+}
+
+function loadState() {
+    return api('state').then(data => {
+        const volume = settling(volumeTouched) ? state.volume : data.volume;
+        Object.assign(state, data, {volume: volume});
+        showNow();
+        showVolume();
+    }).catch(() => reachable(false));
+}
+
+// Take the page's colours from the cover: its most vivid colour, and a dark version of its overall tone
+function useColours(url) {
+    const root = document.documentElement.style;
+    const reset = () => { root.removeProperty('--accent'); root.removeProperty('--deep'); };
+    if (!url) return reset();
+    const image = new Image();
+    image.onerror = reset;
+    image.onload = () => {
+        if (url !== coverUrl(now.art)) return;  // Another song by now
+        try {
+            const size = 32, canvas = document.createElement('canvas');
+            canvas.width = canvas.height = size;
+            const context = canvas.getContext('2d');
+            context.drawImage(image, 0, 0, size, size);
+            const pixels = context.getImageData(0, 0, size, size).data;     // Refused for covers from elsewhere
+            const hues = Array.from({length: 24}, () => ({weight: 0, hue: 0, sat: 0}));
+            let red = 0, green = 0, blue = 0;
+            for (let i = 0; i < pixels.length; i += 4) {
+                red += pixels[i]; green += pixels[i + 1]; blue += pixels[i + 2];
+                const [h, s, l] = toHsl(pixels[i], pixels[i + 1], pixels[i + 2]);
+                const weight = s * s * (1 - Math.abs(2 * l - 1)), group = hues[Math.floor(h / 15) % 24];
+                group.weight += weight; group.hue += h * weight; group.sat += s * weight;
+            }
+            const best = hues.reduce((a, b) => b.weight > a.weight ? b : a);
+            const count = pixels.length / 4, tone = toHsl(red / count, green / count, blue / count);
+            const vivid = best.weight > count * 0.004;      // Otherwise the cover is black and white
+            const hue = vivid ? best.hue / best.weight : tone[0], sat = vivid ? best.sat / best.weight : 0;
+            root.setProperty('--accent', `hsl(${Math.round(hue)}, ${vivid ? Math.round(Math.max(.45, Math.min(.85, sat)) * 100) : 6}%, ${vivid ? 68 : 82}%)`);
+            root.setProperty('--deep', `hsl(${Math.round(tone[0])}, ${Math.round(Math.min(.55, tone[1]) * 100)}%, 17%)`);
+        } catch (e) { reset(); }
+    };
+    image.src = url;
+}
+
+function toHsl(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min, l = (max + min) / 2;
+    if (!d) return [0, 0, l];
+    const h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    return [h * 60, d / (1 - Math.abs(2 * l - 1)), l];
+}
+
+// ---------------------------------------------------------------------------
+// Volume
+// ---------------------------------------------------------------------------
+
+// Send at most one volume every 200 ms per speaker while a slider moves, and always the last one
+const volumeTimers = {};
+function sendVolume(path, value) {
+    const last = volumeTimers[path];
+    if (last) { last.next = value; return; }
+    volumeTimers[path] = {next: null};
+    api(path + value).catch(() => reachable(false));
+    setTimeout(() => {
+        const next = volumeTimers[path].next;
+        delete volumeTimers[path];
+        if (next !== null) sendVolume(path, next);
+    }, 200);
+}
+
+// Times of the last change here. Updates that arrive right after it can be older, so they wait.
+const SETTLE = 1500;
+let volumeTouched = 0, roomTouched = 0;
+const settling = since => Date.now() - since < SETTLE;
+
+function showVolume() {
+    if (!settling(volumeTouched)) drawVolume($('volume'), $('volume-value'), state.volume);
+}
+function drawVolume(slider, output, value, dragging) {
+    // 50 protects against accidents, but do not lie if it is louder. Keep the scale while it moves.
+    if (!dragging || value > slider.max) slider.max = Math.max(50, value);
+    slider.value = value;
+    output.textContent = value;
+    fillSlider(slider);
+}
+function setVolume(value) {
+    value = Math.max(0, Math.min(Math.max($('volume').max, state.volume), value));
+    volumeTouched = Date.now();
+    state.volume = value;
+    drawVolume($('volume'), $('volume-value'), value, true);
+    sendVolume('volume/', value);
+    updateLater();
+}
+// The volume of all rooms and of each room depend on each other: read both after a change
+function updateLater() {
+    clearTimeout(updateLater.timer);
+    updateLater.timer = setTimeout(() => { loadState(); loadRooms(); }, SETTLE + 200);
+}
+
+// Plus and minus start from the real volume, which a room, another screen or the Sonos app may have changed
+let steps = 0, reading = false;
+function stepVolume(step) {
+    if (settling(volumeTouched)) return setVolume(state.volume + step);
+    steps += step;
+    if (reading) return;
+    reading = true;
+    api('state').then(data => {
+        state.volume = data.volume;
+        const wanted = steps;
+        steps = 0;
+        setVolume(state.volume + wanted);
+    }).catch(() => { steps = 0; toast('That did not work. Please try again.'); })
+        .then(() => { reading = false; });
+}
+
+// ---------------------------------------------------------------------------
+// Music
+// ---------------------------------------------------------------------------
+
+let libraryKey = '';
+function loadLibrary() {
+    // One after the other: the album list makes the server look for new album data
+    return api('albumlist/').then(all => Promise.all([all, api('albums/recent'), api('playlists')])).then(([all, latest, lists]) => {
+        const key = JSON.stringify([all, latest.map(album => album.key), lists]);
+        if (key === libraryKey) return;     // Nothing new, so do not disturb the list
+        libraryKey = key;
+        playlists = lists.sort((a, b) => a.localeCompare(b));
+        recent = latest.slice(0, 12);
+        albums = all.sort((a, b) => String(a.title).localeCompare(String(b.title)));
+        showLibrary();
+    }).catch(quiet);        // Tried again by the timer below
+}
+
+const albumTiles = list => list.map(album => `<button data-album="${esc(album.key)}"><div class="square">${cover(album.thumbfile)}</div><b>${esc(album.title)}</b><small>${esc(album.artist)}</small></button>`).join('');
+const playlistName = file => file.replace(/\.m3u8?$/i, '');
+
+let matching = [];      // Albums in the list, of which the first ones are drawn
+function showLibrary() {
+    const text = $('find').value.trim().toLowerCase();
+    const has = value => String(value || '').toLowerCase().indexOf(text) >= 0;
+    const lists = playlists.filter(file => has(playlistName(file)));
+    matching = (albums || []).filter(album => has(album.title) || has(album.artist));
+    let html = '';
+    if (lists.length) html += `<h2>Playlists</h2><div class="tiles">${lists.map(file => `<button class="tile" data-playlist="${esc(file)}">${icon('list')}<span>${esc(playlistName(file))}</span></button>`).join('')}</div>`;
+    if (!text && recent.length && matching.length > recent.length) html += `<h2>Recently added</h2><div class="albums">${albumTiles(recent)}</div>`;
+    if (matching.length) html += `<h2>${text ? 'Albums' : 'All albums'}</h2><div class="albums" id="all-albums"></div>`;
+    if (!html) {
+        html = albums === null ? '<p class="empty">Loading\u2026</p>'
+            : text ? `<div class="empty"><b>Nothing found</b>No album, artist or playlist contains \u201c${esc(text)}\u201d.</div>`
+            : '<div class="empty"><b>No music yet</b>Add playlists or export your albums from Plex. The README explains how.</div>';
+    }
+    $('library').innerHTML = html;
+    drawAlbums();
+}
+
+// Large libraries: draw the next part of a list when its end comes near
+function drawAlbums() {
+    const grid = $('all-albums');
+    if (grid && grid.children.length < matching.length) {
+        grid.insertAdjacentHTML('beforeend', albumTiles(matching.slice(grid.children.length, grid.children.length + PAGE_SIZE)));
+    }
+}
+function drawSongs() {
+    const list = $('queue-list');
+    if (list && list.children.length < queue.length) {
+        list.insertAdjacentHTML('beforeend', songRows(queue.slice(list.children.length, list.children.length + PAGE_SIZE)));
+    }
+}
+
+function openSheet(html) {
+    $('sheet-body').innerHTML = html;
+    $('sheet').hidden = false;
+    $('sheet-body').scrollTop = 0;
+    $('sheet-body').focus();
+}
+const closeSheet = () => { $('sheet').hidden = true; };
+
+const text = (title, detail) => `<div class="text"><b>${esc(title)}</b><small>${esc(detail)}</small></div>`;
+const songLength = song => toSeconds(song.length) ? clockTime(toSeconds(song.length)) : '';
+
+function openAlbum(key) {
+    api('album/' + key).then(album => {
+        const songs = Object.keys(album.tracks).sort((a, b) => a - b).map(number => album.tracks[number]);
+        openSheet(`<div class="album-head"><div class="square">${cover(album.thumbfile)}</div><div><h2>${esc(album.title)}</h2><p><small>${esc(album.artist)} \u00b7 ${plural(songs.length, 'song')}</small></p></div></div>
+            <div class="actions"><button class="main" data-add="albumadd/${esc(key)}" data-name="${esc(album.title)}">Add to queue</button><button data-close>Close</button></div>
+            ${songs.map(song => `<div class="row">${text(song.song, songLength(song))}<button class="round" data-add="addsong/${esc(song.key)}" data-name="${esc(song.song)}" data-stay aria-label="Add ${esc(song.song)}">${icon('plus')}</button></div>`).join('')}`);
+    }).catch(() => toast('Could not open this album.'));
+}
+
+function openPlaylist(file) {
+    const path = encodeURIComponent(file), name = playlistName(file);
+    api('showplaylist/' + path).then(songs => {
+        openSheet(`<h2>${esc(name)}</h2><p><small>${plural(songs.length, 'song')}</small></p>
+            <div class="actions"><button class="main" data-add="playlist/${esc(path)}" data-name="${esc(name)}">Add to queue</button><button data-close>Close</button></div>
+            ${songs.slice(0, 200).map(song => `<div class="row">${text(song.title || fileName(song.path), [song.artist, songLength(song)].filter(Boolean).join(' \u00b7 '))}</div>`).join('')}
+            ${songs.length > 200 ? `<p class="empty">and ${songs.length - 200} more</p>` : ''}`);
+    }).catch(() => toast('Could not open this playlist.'));
+}
+
+function openMore() {
+    openSheet(`<h2>TinySonos</h2><p><small>${version ? 'Version ' + esc(version) : ''}</small></p><div class="menu">
+        <button data-send="stop" data-say="Stopped">Stop<small>End playback and keep the queue</small></button>
+        <button data-send="disconnect" data-say="Other app stopped">Stop another app<small>End what Apple Music, Spotify or Alexa plays here</small></button>
+        <button data-send="rescan" data-say="Speakers checked">Look for speakers</button>
+        <button data-send="loaddb" data-say="Library loaded">Reload the music library</button>
+        <a href="classic.html">Classic page</a>
+        </div><div class="actions"><button data-close>Close</button></div>`);
+}
+
+// ---------------------------------------------------------------------------
+// Queue
+// ---------------------------------------------------------------------------
+
+let queue = [];
+function loadQueue() {
+    if (tab !== 'queue') {
+        return api('queuedepth').then(data => { $('queue-count').textContent = data.queuedepth || ''; }).catch(quiet);
+    }
+    return api('queue').then(songs => {
+        queue = songs;
+        $('queue-count').textContent = songs.length || '';
+        const minutes = Math.round(songs.reduce((sum, song) => sum + toSeconds(song.length), 0) / 60);
+        const time = minutes > 90 ? `${Math.round(minutes / 60)} hours` : plural(minutes, 'minute');
+        const scroll = $('queue').scrollTop, drawn = $('queue-list') ? $('queue-list').children.length : 0;
+        $('queue').innerHTML = songs.length
+            ? `<div class="bar"><h2>${plural(songs.length, 'song')}${minutes ? ', ' + time : ''}</h2><button class="chip" id="clear">Clear</button></div><div id="queue-list"></div>`
+            : '<div class="empty"><b>Nothing queued</b>Add an album or a playlist and it plays right away.</div><button class="chip" data-tab="music">Find music</button>';
+        do drawSongs(); while ($('queue-list') && $('queue-list').children.length < Math.min(drawn, songs.length));
+        $('queue').scrollTop = scroll;
+    }).catch(quiet);
+}
+const songRows = songs => songs.map(song => `<div class="row"><div class="thumb square">${cover(song.album_art)}</div>${text(song.title || fileName(song.path), [song.artist, songLength(song)].filter(Boolean).join(' \u00b7 '))}</div>`).join('');
+
+// ---------------------------------------------------------------------------
+// Rooms
+// ---------------------------------------------------------------------------
+
+function loadRooms() {
+    return api('speakers').then(data => {
+        rooms = Object.keys(data).sort((a, b) => a.localeCompare(b)).map(name => Object.assign({name: name}, data[name]));
+        showRooms();
+    }).catch(quiet);
+}
+
+function showRooms() {
+    const on = rooms.filter(room => room.state), lead = on.filter(room => room.ip === state.zone)[0] || on[0];
+    $('where').innerHTML = `${icon('speaker')}<span>${esc(lead ? lead.name : 'Rooms')}</span>${on.length > 1 ? `<i>+ ${on.length - 1}</i>` : ''}`;
+    $('rooms-count').textContent = on.length || '';
+    // Do not redraw under a finger
+    if (tab !== 'rooms' || settling(roomTouched)) return;
+    $('rooms').innerHTML = `<div class="bar"><h2>Where it plays</h2>${on.length < rooms.length ? '<button class="chip" id="everywhere">Everywhere</button>' : ''}</div>` +
+        (rooms.length ? '' : '<div class="empty"><b>No speakers found</b>Check that they have power and WiFi.</div>') +
+        rooms.map((room, i) => `<div class="room${room.state ? ' on' : ''}"><div class="room-head">${text(room.name, room.state ? 'On' : 'Off')}${room.state ? '' : `<button class="chip" data-move="${i}">${icon('here')}Move here</button>`}<button class="switch" role="switch" aria-checked="${!!room.state}" data-room="${i}" aria-label="Play in ${esc(room.name)}"></button></div>${room.state ? `<div class="volume"><input type="range" min="0" data-volume="${i}" aria-label="Volume in ${esc(room.name)}"><output></output></div>` : ''}</div>`).join('');
+    $('rooms').querySelectorAll('[data-volume]').forEach(slider => drawVolume(slider, slider.nextElementSibling, rooms[slider.dataset.volume].volume));
+}
+
+// Sonos needs a moment to regroup; keep the list from being tapped meanwhile
+function regroup(work, message) {
+    $('rooms').classList.add('busy');
+    return work.then(() => { toast(message); return new Promise(done => setTimeout(done, 700)); })
+        .catch(quiet)
+        .then(() => Promise.all([loadState(), loadRooms()]))
+        .then(() => $('rooms').classList.remove('busy'));
+}
+
+function switchRoom(room) {
+    const others = rooms.filter(other => other.state && other !== room);
+    if (room.state && !others.length) return toast('One room has to stay on.');
+    let work = send((room.state ? 'speaker_unjoin/' : 'speaker_join/') + room.ip);
+    if (room.state && room.coordinator && state.state !== 'PLAYING') {
+        // The server follows the others by itself only during playback
+        work = work.then(() => new Promise(done => setTimeout(done, 700))).then(() => send('setzone/' + others[0].ip));
+    }
+    regroup(work, room.state ? `${room.name} is off` : `${room.name} is on`);
+}
+
+// ---------------------------------------------------------------------------
+// Taps
+// ---------------------------------------------------------------------------
+
+function showTab(name) {
+    tab = name;
+    ['music', 'queue', 'rooms'].forEach(id => {
+        $(id).hidden = id !== name;
+        $('tab-' + id).setAttribute('aria-selected', String(id === name));
+    });
+    if (name === 'queue') loadQueue();
+    if (name === 'rooms') { showRooms(); loadRooms(); }
+}
+
+const buttons = {
+    play: () => {
+        const command = external || state.state === 'PLAYING' ? 'pause' : 'play';
+        state.state = command === 'play' ? 'PLAYING' : 'PAUSED';    // Answer the finger at once
+        external = false;
+        showNow();
+        send(command).catch(quiet).then(() => setTimeout(() => { loadState(); loadNow(); }, 800));
+    },
+    next: () => send('next').catch(quiet),
+    prev: () => send('prev').then(() => { now.position = 0; showPosition(); }).catch(quiet),
+    shuffle: () => { state.shuffle = !state.shuffle; showNow(); send('toggle/shuffle').catch(loadState); },
+    repeat: () => { state.repeat = !state.repeat; showNow(); send('toggle/repeat').catch(loadState); },
+    quieter: () => stepVolume(-VOLUME_STEP),
+    louder: () => stepVolume(VOLUME_STEP),
+    where: () => { showTab('rooms'); $('rooms').scrollIntoView({block: 'nearest'}); },
+    'open-more': openMore,
+    'open-wall': () => { $('wall').hidden = false; showWall(); },
+    wall: () => { $('wall').hidden = true; },
+    everywhere: () => regroup(rooms.filter(room => !room.state)
+        .reduce((before, room) => before.then(() => send('speaker_join/' + room.ip)), Promise.resolve()), 'Playing everywhere'),
+    clear: () => {
+        const button = $('clear');
+        if (!button.dataset.sure) {     // There is no way back, so ask
+            button.dataset.sure = '1';
+            button.textContent = 'Tap again to clear';
+            setTimeout(() => { if ($('clear') === button) { delete button.dataset.sure; button.textContent = 'Clear'; } }, 4000);
+            return;
+        }
+        send('queue/clear').then(() => { toast('Queue cleared'); setTimeout(loadQueue, 300); }).catch(quiet);
+    }
+};
+
+document.addEventListener('click', event => {
+    if (event.target === $('sheet')) return closeSheet();
+    const button = event.target.closest('button');
+    if (!button) return;
+    const data = button.dataset;
+    if (buttons[button.id]) buttons[button.id]();
+    else if (data.tab) showTab(data.tab);
+    else if (data.album) openAlbum(data.album);
+    else if (data.playlist) openPlaylist(data.playlist);
+    else if (data.room) switchRoom(rooms[data.room]);
+    else if (data.move) regroup(send('setzone/' + rooms[data.move].ip), `Music moved to ${rooms[data.move].name}`);
+    else if ('close' in data) closeSheet();
+    else if (data.add) {
+        send(data.add).then(() => toast(`Added ${data.name}`)).catch(quiet);
+        if (!('stay' in data)) closeSheet();
+    } else if (data.send) {
+        closeSheet();
+        send(data.send).then(() => { toast(data.say); if (data.send === 'loaddb') loadLibrary(); refresh(); }).catch(quiet);
+    }
+});
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { closeSheet(); $('wall').hidden = true; }
+});
+$('volume').addEventListener('input', event => setVolume(Number(event.target.value)));
+$('rooms').addEventListener('input', event => {
+    const room = rooms[event.target.dataset.volume];
+    if (!room) return;
+    roomTouched = Date.now();
+    volumeTouched = 0;      // The main volume follows, so the known one is old
+    room.volume = Number(event.target.value);
+    drawVolume(event.target, event.target.nextElementSibling, room.volume, true);
+    sendVolume(`speaker_vol/${room.ip}/`, room.volume);
+    updateLater();
+});
+$('find').addEventListener('input', showLibrary);
+document.addEventListener('scroll', event => {
+    // The panes scroll on tablets, the page itself on phones
+    const box = event.target === document ? document.documentElement : event.target;
+    if (box.scrollHeight - box.scrollTop - box.clientHeight < 800) (tab === 'queue' ? drawSongs : drawAlbums)();
+}, true);
+
+// ---------------------------------------------------------------------------
+// Updates
+// ---------------------------------------------------------------------------
+
+function connect() {
+    const events = new EventSource('/events');
+    const on = (name, action) => events.addEventListener(name, event => action(JSON.parse(event.data)));
+    on('connected', () => { live = true; refresh(); });
+    on('playback_state', data => { Object.assign(state, data); showNow(); });
+    on('track_changed', data => {
+        if (!data.title) return loadNow();      // Only the file name is known, or nothing is left
+        now = {title: data.title, artist: data.artist || '', album: data.album || '', art: data.album_art || '',
+               position: 0, duration: toSeconds(data.duration)};
+        external = false;
+        mismatches = 0;
+        showNow();
+        setTimeout(loadNow, 1500);      // Sonos knows the exact position by then
+    });
+    on('queue_changed', loadQueue);
+    on('volume_changed', data => {
+        if (settling(volumeTouched)) return updateLater();     // Echo of our own change
+        state.volume = data.volume;
+        showVolume();
+    });
+    events.onerror = () => {
+        live = false;
+        if (events.readyState === 2) setTimeout(connect, 5000);     // Closed for good; otherwise it reconnects itself
+    };
+}
+
+function refresh() {
+    return Promise.all([loadState(), loadNow(), loadQueue(), loadRooms()]);
+}
+
+let version = '';
+function checkVersion() {
+    api('stats').then(data => {
+        if (version && version !== data.tinysonos) location.reload();   // The server was updated
+        version = data.tinysonos;
+    }).catch(quiet);
+}
+
+let ticks = 0;
+setInterval(() => {
+    if (document.hidden) return;
+    ticks++;
+    if (external || state.state === 'PLAYING') {
+        now.position = now.duration ? Math.min(now.duration, now.position + 1) : now.position + 1;
+        showPosition();
+    }
+    showWall();
+    if (ticks % (live && !failures ? 10 : 3) === 0) loadNow();
+    if (ticks % (live ? 30 : 6) === 0) { loadState(); loadQueue(); }
+    if (ticks % (tab === 'rooms' ? 10 : 60) === 0) loadRooms();
+    if (ticks % 60 === 0) checkVersion();
+    if (ticks % (albums ? LIBRARY_AGE : 5) === 0) loadLibrary();
+}, 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+
+[['open-wall', 'wall'], ['open-more', 'more'], ['quieter', 'minus'], ['louder', 'plus'], ['prev', 'prev'], ['next', 'next'],
+ ['shuffle', 'shuffle'], ['repeat', 'repeat'], ['find-icon', 'find']].forEach(([id, name]) => { $(id).innerHTML = icon(name); });
+showTab('music');
+showNow();
+showRooms();
+showLibrary();
+loadLibrary();
+checkVersion();
+connect();
+if (!window.EventSource) refresh();
+}());

@@ -89,8 +89,11 @@ TinySonos/
 │   ├── adapter.py      # Backward compatibility bridge
 │   └── commands.py     # Command system
 ├── web/
-│   ├── index.html      # Main UI
-│   └── style.css       # Styling
+│   ├── index.html      # Main UI, touch-first
+│   ├── app.js          # Its behavior (must run in old browsers)
+│   ├── app.css         # Its styling
+│   ├── classic.html    # Previous UI
+│   └── style.css       # Styling of the previous UI
 ├── tools/              # Utility scripts
 ├── tests/              # Test suite
 └── media/              # Music library

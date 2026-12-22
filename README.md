@@ -6,7 +6,7 @@
 
 A jukebox for your [Sonos](https://www.sonos.com/) speakers. TinySonos plays the music files you own, and you control it from any browser in the house: a tablet on the wall, a kitchen touch screen, a phone or a computer. No cloud and no account.
 
-<img width="800" alt="TinySonos control panel" src="https://user-images.githubusercontent.com/836718/209888864-29897828-789f-477b-a1f8-77ecbf8552ad.png">
+<img width="800" alt="TinySonos on a tablet: the current song with its cover and controls on the left, playlists and albums on the right" src="docs/touch-ui.jpg">
 
 ## Quick Start
 
@@ -34,13 +34,20 @@ Host networking lets TinySonos find the speakers. It works on Linux. On macOS an
 ## Features
 
 - **Music that keeps going:** the next song starts as soon as one ends. If a speaker drops off the WiFi, the others play on and it is added again when it returns.
-- **Playlists and albums:** play M3U playlists, or browse albums with cover art.
+- **Made for touch:** large controls for tablets and kitchen screens, colors from the album cover, and a wall view with a clock.
+- **Playlists and albums:** play M3U playlists, or browse and search albums with cover art.
 - **Rooms:** group speakers, set the volume for each one, and move the music to another room.
 - **Plays well with others:** pausing from the Sonos app or Alexa is respected, and speakers you move to another group are left alone.
 - **Live updates:** every open screen shows the same song, queue and volume.
 - **Simple API:** control everything with plain web requests. See [API.md](API.md).
 
 When songs are queued and TinySonos is playing, it takes over from other sources, such as Apple Music, on its speakers. Press Pause or Stop to use the speakers for something else.
+
+## On a Tablet or Kitchen Screen
+
+Open `http://<computer>:8001` in its browser. On an iPad, tap **Share**, then **Add to Home Screen**, to open TinySonos full screen like an app. The screen button at the top shows the wall view.
+
+If you prefer the previous page, open the menu at the top and choose **Classic page**.
 
 ## Your Music
 
