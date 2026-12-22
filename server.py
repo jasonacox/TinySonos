@@ -664,8 +664,9 @@ class apihandler(BaseHTTPRequestHandler):
         elif self.path == '/queue/clear':
             # Clear current queue
             adapter.enqueue_clear_queue()
-        elif self.path == '/queue/undo':
-            adapter.enqueue_queue_undo()
+        elif re.match(r'/queue/undo(/\d+)?$', self.path):
+            qid = self.path.split('/')[3:]
+            adapter.enqueue_queue_undo(int(qid[0]) if qid else None)
         elif re.match(r'/queue/(remove|play|move)/', self.path):
             # Edit one song of the queue, named by its qid
             edit = re.match(r'/queue/(?:(remove|play)/(\d+)|move/(\d+)/(\d+))$', self.path)
@@ -680,9 +681,9 @@ class apihandler(BaseHTTPRequestHandler):
                 adapter.enqueue_queue_move(qid, int(edit.group(4)))
         elif self.path.startswith('/seek/'):
             # Go to a position in the current song, in seconds
-            seconds = self.path.split('/seek/')[1]
-            if re.match(r'\d{1,6}$', seconds):
-                adapter.enqueue_seek(int(seconds))
+            wanted = re.match(r'/seek/(\d{1,6})(?:/(\d+))?$', self.path)
+            if wanted:
+                adapter.enqueue_seek(int(wanted.group(1)), int(wanted.group(2)) if wanted.group(2) else None)
             else:
                 message = json.dumps({"Error": "The position must be a number of seconds"})
         elif self.path== '/play':

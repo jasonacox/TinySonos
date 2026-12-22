@@ -365,6 +365,8 @@ Go to a position in the current song. While stopped, the song starts there on `/
 
 **Example:** `/seek/95`
 
+With `/seek/{seconds}/{qid}`, it does nothing if another song is playing by then. The `qid` is in `/playing`.
+
 **Response:**
 ```json
 {"Response": "OK"}
@@ -452,6 +454,7 @@ Every song in `/queue` has a `qid`. It names this entry of the queue, also if th
 - `/queue/remove/{qid}` - Remove the song
 - `/queue/move/{qid}/{position}` - Move the song; position 0 is next
 - `/queue/play/{qid}` - Play the song now. The others stay and follow.
+- `/queue/undo/{qid}` - Put back this song, and everything that was cleared together with it
 - `/queue/undo` - Put back what was removed or cleared last
 
 **Response:** `{"Response": "OK"}`, or an `Error` if the song is no longer in the queue

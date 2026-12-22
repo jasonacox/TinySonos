@@ -153,10 +153,12 @@ function showNow() {
 }
 
 let dragging = false, seekTime = 0;      // Position being chosen, and time of the last change
+let dragged = null, dragOver = false;    // Song that it is for, and whether that song is over
 function showPosition() {
     const known = now.duration > 0, slider = $('seek');
     slider.disabled = !known || external;       // Only our own songs can be moved
-    if (dragging && !slider.disabled) return;   // The finger decides
+    if (dragging && dragged !== now.qid) dragOver = true;       // The finger still holds the previous song
+    if (dragging && !dragOver && !slider.disabled) return;      // The finger decides
     dragging = false;
     slider.max = known ? now.duration : 1;
     slider.value = known ? now.position : 0;
@@ -210,7 +212,7 @@ function loadNow() {
         if (otherApp) now = Object.assign(fromMetadata(track), position);
         else if (ours.path) {
             now = Object.assign({title: ours.title || fileName(ours.path), artist: ours.artist || '', album: ours.album || '',
-                                 art: ours.album_art || ''}, answered && (!mismatch || external) ? position : {position: 0, duration: toSeconds(ours.length)});
+                                 art: ours.album_art || '', qid: ours.qid}, answered && (!mismatch || external) ? position : {position: 0, duration: toSeconds(ours.length)});
         } else now = Object.assign({}, EMPTY);
         showNow();
     }).catch(() => reachable(false));
@@ -500,7 +502,7 @@ function openMore() {
 // Queue
 // ---------------------------------------------------------------------------
 
-let queue = [], queueKey = '';
+let queue = [], queueKey = null;
 let queueMoved = 0;     // Time when the list changed by itself
 function loadQueue() {
     if (tab !== 'queue') {
@@ -511,7 +513,7 @@ function loadQueue() {
 
 function showQueue(songs, own) {
     const key = songs.map(song => song.qid).join();
-    if (key === queueKey && $('queue').innerHTML) return;       // Nothing new, so do not disturb the list
+    if (key === queueKey) return;       // Nothing new, so do not disturb the list
     queueKey = key;
     queue = songs;
     if (!own) queueMoved = Date.now();
@@ -541,11 +543,12 @@ function editQueue(action, qid) {
     const path = {play: `play/${qid}`, remove: `remove/${qid}`, next: `move/${qid}/0`, last: `move/${qid}/${others.length}`}[action];
     showQueue(action === 'next' ? [song].concat(others) : action === 'last' ? others.concat([song]) : others, true);
     send('queue/' + path).then(() => {
-        if (action === 'remove') toast(`Removed ${name}`, undoQueue);
+        if (action === 'remove') toast(`Removed ${name}`, () => undoQueue(qid));
         else toast(action === 'play' ? `Playing ${name}` : action === 'next' ? `Up next: ${name}` : `${name} is last now`);
-    }).catch(() => { queueKey = ''; loadQueue(); });
+    }).catch(() => { queueKey = null; loadQueue(); });
 }
-const undoQueue = () => send('queue/undo').catch(quiet);
+// Names a song that was removed, because another screen can have removed something since
+const undoQueue = qid => send('queue/undo/' + qid).catch(quiet);
 
 // ---------------------------------------------------------------------------
 // Rooms
@@ -627,8 +630,9 @@ const buttons = {
     'find-clear': () => { $('find').value = ''; find(); $('find').focus(); },
     'all-songs': () => { songs.all = true; showLibrary(); },
     clear: () => {
+        const qid = queue[0].qid;
         showQueue([], true);
-        send('queue/clear').then(() => toast('Queue cleared', undoQueue)).catch(() => { queueKey = ''; loadQueue(); });
+        send('queue/clear').then(() => toast('Queue cleared', () => undoQueue(qid))).catch(() => { queueKey = null; loadQueue(); });
     }
 };
 
@@ -672,19 +676,25 @@ $('rooms').addEventListener('input', event => {
     updateLater();
 });
 $('seek').addEventListener('input', event => {
+    if (dragOver) return showPosition();
+    if (!dragging) dragged = now.qid;
     dragging = true;
     now.position = Number(event.target.value);
     $('elapsed').textContent = clockTime(now.position);
     $('remaining').textContent = '-' + clockTime(now.duration - now.position);
     fillSlider(event.target);
 });
+// The end of the touch, also if there is no change event
+['pointerup', 'pointercancel', 'touchend', 'touchcancel', 'mouseup'].forEach(name =>
+    document.addEventListener(name, () => setTimeout(() => { dragging = dragOver = false; }, 100)));
 $('seek').addEventListener('change', event => {
     dragging = false;
+    if (dragOver) { dragOver = false; return showPosition(); }
     // The last second would end the song before the finger is gone
     now.position = Math.min(Number(event.target.value), Math.max(0, now.duration - 2));
     seekTime = Date.now();
     showPosition();
-    send('seek/' + Math.round(now.position)).catch(loadNow);
+    send('seek/' + Math.round(now.position) + (now.qid ? '/' + now.qid : '')).catch(loadNow);
 });
 $('find').addEventListener('input', () => { $('music').scrollTop = 0; find(); });
 $('find').addEventListener('keydown', event => { if (event.key === 'Enter') $('find').blur(); });   // Hide the keyboard
@@ -706,7 +716,7 @@ function connect() {
     on('track_changed', data => {
         if (!data.title) return loadNow();      // Only the file name is known, or nothing is left
         now = {title: data.title, artist: data.artist || '', album: data.album || '', art: data.album_art || '',
-               position: 0, duration: toSeconds(data.duration)};
+               qid: data.qid, position: 0, duration: toSeconds(data.duration)};
         external = false;
         mismatches = 0;
         showNow();

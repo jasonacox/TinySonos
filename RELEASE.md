@@ -29,7 +29,7 @@ Ideas in rough order. Suggestions and pull requests are welcome.
 
 ### 🔧 API
 - `/albumadd/{id}`, `/addsong/{key}`, `/playlist/{name}` and `/playfile/{path}` accept `?when=now` and `?when=next`.
-- `/queue/remove/{qid}`, `/queue/move/{qid}/{position}`, `/queue/play/{qid}` and `/queue/undo` edit the queue. Every song in `/queue` has a `qid`.
+- `/queue/remove/{qid}`, `/queue/move/{qid}/{position}`, `/queue/play/{qid}` and `/queue/undo/{qid}` edit the queue. Every song in `/queue` has a `qid`.
 - `/seek/{seconds}` goes to a position in the current song, and the event `position_changed` reports it.
 
 ---

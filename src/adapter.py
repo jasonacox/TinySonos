@@ -196,13 +196,13 @@ class ControllerAdapter:
         """Enqueue playing one song of the queue now"""
         self.controller.command_queue.put(create_command(CommandType.QUEUE_PLAY, qid=qid))
     
-    def enqueue_queue_undo(self):
-        """Enqueue putting back what was removed last"""
-        self.controller.command_queue.put(Command(CommandType.QUEUE_UNDO))
+    def enqueue_queue_undo(self, qid: Optional[int] = None):
+        """Enqueue putting back what was removed with this song, or last"""
+        self.controller.command_queue.put(create_command(CommandType.QUEUE_UNDO, qid=qid))
     
-    def enqueue_seek(self, seconds: int):
-        """Enqueue going to a position in the current song"""
-        self.controller.command_queue.put(create_command(CommandType.SEEK, seconds=seconds))
+    def enqueue_seek(self, seconds: int, qid: Optional[int] = None):
+        """Enqueue going to a position in the current song; with qid only if it is this one"""
+        self.controller.command_queue.put(create_command(CommandType.SEEK, seconds=seconds, qid=qid))
     
     def enqueue_clear_queue(self):
         """Enqueue clear queue command"""

@@ -130,7 +130,8 @@ class PlaybackController:
         self._retried: List[Dict] = []  # Of those, the ones that got their second try
         self._retry_at = 0.0  # Earliest time to try the waiting queue again
         self._attempt_at = 0.0  # When the latest song was sent to Sonos
-        self._removed: List = []  # (index, song) of the last removal, for undo
+        self._removals = deque(maxlen=20)  # For undo: lists of (index, song, qid of the song before) removed together
+        self._heard: Dict = {}  # The current song, once Sonos was seen playing it
         # Start where no earlier run was, so that a page left open cannot name a wrong song
         self._queue_ids = itertools.count(int(time.time() * 1000))
         self._finished: Dict = {}  # Last song, once the queue has run out (for prev/play)
@@ -280,7 +281,7 @@ class PlaybackController:
             elif cmd.type == CommandType.QUEUE_PLAY:
                 self._handle_queue_play(cmd.data)
             elif cmd.type == CommandType.QUEUE_UNDO:
-                self._handle_queue_undo()
+                self._handle_queue_undo(cmd.data)
             elif cmd.type == CommandType.SEEK:
                 self._handle_seek(cmd.data)
             elif cmd.type == CommandType.SET_VOLUME:
@@ -389,6 +390,7 @@ class PlaybackController:
         """Send a song to Sonos."""
         self._attempt_at = time.monotonic()
         self._position = None
+        self._heard = {}
         self._resume_at = None
         self._unconfirmed = None
         try:
@@ -470,9 +472,15 @@ class PlaybackController:
 
     def _requeue_unfetched(self):
         """
-        Another song did play, so the media server works. Songs that failed
+        If another song did play, the media server works. Songs that failed
         before it get one more try; if that fails too, they are the problem.
         """
+        if not self.playing or self._heard is not self.playing:
+            # Nothing proves that the media server works, so this does not count as a try
+            unique = {id(song): song for song in self._unfetched + self.musicqueue}
+            self.musicqueue = list(unique.values())
+            self._unfetched = []
+            return
         again = [song for song in self._unfetched if not any(song is done for done in self._retried)]
         rest = [queued for queued in self.musicqueue
                 if not any(queued is song for song in self._unfetched)]
@@ -540,8 +548,8 @@ class PlaybackController:
     def _handle_seek(self, data: Dict):
         """Continue the current song at another position"""
         song = self.playing
-        if not song:
-            return
+        if not song or data.get('qid') not in (None, song.get('qid')):
+            return      # Another song by now
         whole = max(0, int(data['seconds']))
         position = f"{whole // 3600}:{whole // 60 % 60:02d}:{whole % 60:02d}"
         if self.state == "STOPPED" or self._resume_at is not None:
@@ -696,6 +704,9 @@ class PlaybackController:
                 if epoch != detector_epoch:
                     # Samples from before a playback command say nothing about what follows it
                     detector.reset()
+                    if self.playing and self._heard is self.playing:
+                        # Still the same song, e.g. after a jump to its end
+                        detector.last_state, detector.moved = "PLAYING", True
                     detector_epoch = epoch
                 near_end = self._check_playback(detector, epoch)
             except Exception as e:
@@ -749,6 +760,9 @@ class PlaybackController:
                 detector.moved = detector.moved or position != 0
                 detector.remaining = duration - position if duration and position is not None else None
                 self._position = track.get('position')
+
+            if detector.moved:
+                self._heard = playing
 
         # A song that never moved past 0:00 did not start, even if Sonos said PLAYING
         started = detector.last_state == "PLAYING" and detector.moved
@@ -869,26 +883,47 @@ class PlaybackController:
             self._handle_next()
 
     def _take_from_queue(self, qid: int):
-        """Remove an entry from the queue; returns (index, song), or None if it is gone already."""
+        """Remove an entry; returns (index, song, qid of the song before), or None if it is gone already."""
+        before = None
         for index, song in enumerate(self.musicqueue):
             if song.get('qid') == qid:
-                return index, self.musicqueue.pop(index)
+                return index, self.musicqueue.pop(index), before
+            before = song.get('qid')
         log.info(f"Queue entry {qid} is gone already")
         return None
 
     def _handle_queue_remove(self, data: Dict):
         """Remove one song from the queue"""
+        # With repeat on, a song that waits for another try is in the queue as well
+        self._unfetched = [song for song in self._unfetched if song.get('qid') != data['qid']]
         taken = self._take_from_queue(data['qid'])
         if taken:
-            self._removed = [taken]
+            self._removals.append([taken])
             self._notify_queue_changed()
 
-    def _handle_queue_undo(self):
-        """Put back what was removed or cleared last"""
-        for index, song in self._removed:
-            self.musicqueue.insert(index, song)     # At the end if the queue is shorter now
-        self._removed = []
+    def _handle_queue_undo(self, data: Optional[Dict] = None):
+        """
+        Put back what was removed together with the song qid, or last if there
+        is no qid. Several screens can edit the queue, and each undoes its own.
+        """
+        qid = (data or {}).get('qid')
+        for removal in reversed(self._removals):
+            if qid is None or any(song.get('qid') == qid for _, song, _ in removal):
+                break
+        else:
+            log.info("Nothing to undo")
+            return
+        self._removals.remove(removal)
+        ended = not self.playing and not self.musicqueue and self._finished
+        for index, song, before in removal:
+            present = [queued.get('qid') for queued in self.musicqueue]
+            if song.get('qid') in present:
+                continue
+            # After the same song as before, or at the same position if that one is gone
+            self.musicqueue.insert(present.index(before) + 1 if before in present else index, song)
         self._notify_queue_changed()
+        if ended and self.state == "STOPPED":
+            self._handle_next()     # The music ended only because these songs were missing
 
     def _handle_queue_move(self, data: Dict):
         """Move one song to another position in the queue, 0 is next"""
@@ -940,9 +975,11 @@ class PlaybackController:
     
     def _handle_clear_queue(self):
         """Clear the music queue"""
-        count = len(self.musicqueue)
+        songs = list({id(song): song for song in self._unfetched + self.musicqueue}.values())
+        count = len(songs)
         if count:
-            self._removed = list(enumerate(self.musicqueue))
+            before = [None] + [song.get('qid') for song in songs]
+            self._removals.append([(index, song, before[index]) for index, song in enumerate(songs)])
         self.musicqueue = []
         self._unfetched = []
         self._notify_queue_changed()
@@ -1163,7 +1200,8 @@ class PlaybackController:
                     'album': self.playing.get('album', ''),
                     'position': '0:00:00',
                     'duration': self.playing.get('duration', '0:00:00'),
-                    'album_art': self.playing.get('album_art', '')
+                    'album_art': self.playing.get('album_art', ''),
+                    'qid': self.playing.get('qid')
                 })
             except Exception as e:
                 log.error(f"Error in track_changed callback: {e}")

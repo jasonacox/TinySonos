@@ -129,6 +129,74 @@ def test_play_now_after_songs_that_could_not_be_fetched(controller, sonos):  # n
     assert (title(controller), queued(controller)) == ('X', ['A', 'B'])
 
 
+def test_each_screen_undoes_its_own(controller, sonos):  # noqa: F811
+    play(controller, sonos, 'ABCD')
+    b, d = qid(controller, 'B'), qid(controller, 'D')
+    send(controller, REMOVE, qid=b)
+    send(controller, REMOVE, qid=d)
+    send(controller, UNDO, qid=b)
+    assert queued(controller) == ['B', 'C']
+    send(controller, UNDO, qid=b)       # Only once
+    send(controller, UNDO, qid=d)
+    assert queued(controller) == ['B', 'C', 'D']
+
+
+def test_undo_after_the_music_ended_goes_on(controller, sonos):  # noqa: F811
+    play(controller, sonos, 'AB')
+    entry = qid(controller, 'B')
+    send(controller, REMOVE, qid=entry)
+    sonos.state = "STOPPED"
+    wait_for(lambda: controller.state == "STOPPED")
+    send(controller, UNDO, qid=entry)
+    assert (title(controller), queued(controller), sonos.state) == ('B', [], "PLAYING")
+
+
+def test_undo_does_not_start_after_stop(controller, sonos):  # noqa: F811
+    play(controller, sonos, 'AB')
+    entry = qid(controller, 'B')
+    send(controller, REMOVE, qid=entry)
+    send(controller, CommandType.STOP)
+    send(controller, UNDO, qid=entry)
+    assert (title(controller), queued(controller), sonos.state) == ('A', ['B'], "STOPPED")
+
+
+def test_play_now_in_an_outage_loses_nothing(controller, sonos):  # noqa: F811
+    controller.MEDIA_RETRY = 60
+    sonos.dead_stream = True
+    add(controller, 'ABCD')
+    wait_for(lambda: title(controller) == 'B')      # A waits for its next try
+    for name in 'XYZ':
+        add(controller, name, when='now')
+    wait_for(lambda: not controller.playing)
+    assert set('ACDZ') <= set(queued(controller))
+
+
+def test_clear_and_undo_keep_songs_that_wait(controller, sonos):  # noqa: F811
+    controller.MEDIA_RETRY = 60
+    sonos.dead_stream = True
+    add(controller, 'ABCD')
+    wait_for(lambda: title(controller) == 'B')
+    entry = qid(controller, 'C')
+    send(controller, CommandType.CLEAR_QUEUE)
+    send(controller, UNDO, qid=entry)
+    assert queued(controller)[:3] == ['A', 'C', 'D']
+
+
+def test_removed_song_that_waits_stays_away(controller, sonos):  # noqa: F811
+    controller.MEDIA_RETRY = 60
+    controller.repeat = True
+    sonos.dead_stream = True
+    add(controller, 'ABCD')
+    wait_for(lambda: title(controller) == 'B')
+    entry = qid(controller, 'A')
+    send(controller, REMOVE, qid=entry)
+    wait_for(lambda: not controller.playing)
+    assert 'A' not in queued(controller)
+    send(controller, UNDO, qid=entry)
+    send(controller, UNDO, qid=entry)
+    assert queued(controller).count('A') == 1
+
+
 # Position in the song
 
 def test_seek(controller, sonos):  # noqa: F811
@@ -206,3 +274,35 @@ def test_endpoints(server, get):  # noqa: F811
                                   '/queue/remove/', '/seek/', '/seek/-5', '/seek/1.5', '/seek/x', '/seek/12345678'])
 def test_wrong_requests_get_an_error(get, path):  # noqa: F811
     assert 'Error' in get(path)
+
+
+@pytest.mark.parametrize('command', [{'kind': CommandType.SEEK, 'seconds': 179}, None])
+@pytest.mark.parametrize('repeat', [False, True])
+def test_song_that_ends_right_after_a_command_did_play(controller, sonos, tmp_path, command, repeat):  # noqa: F811
+    """A jump to the end, or pause and play there, is no reason to wait or to call the file bad"""
+    (tmp_path / 'song.mp3').touch()
+    controller.mediapath = str(tmp_path)
+    controller.repeat = repeat
+    play(controller, sonos, 'AB')
+    controller.note_media_request('/A x.mp3')
+    if command:
+        send(controller, **command)
+    else:
+        send(controller, CommandType.PAUSE)
+        send(controller, CommandType.PLAY)
+    polls = sonos.get_call_count('get_current_transport_info')
+    sonos.state = "STOPPED"
+    wait_for(lambda: title(controller) == 'B')
+    # As for any song that stops (3), not as for one that never starts (10)
+    assert sonos.get_call_count('get_current_transport_info') - polls < 8
+    assert queued(controller) == (['A', 'B'] if repeat else [])
+
+
+def test_seek_is_for_the_song_that_was_meant(controller, sonos):  # noqa: F811
+    play(controller, sonos, 'AB')
+    old = controller.get_playing()['qid']
+    send(controller, CommandType.NEXT)
+    send(controller, CommandType.SEEK, seconds=100, qid=old)
+    assert sonos.get_call_count('seek') == 0
+    send(controller, CommandType.SEEK, seconds=100, qid=controller.get_playing()['qid'])
+    assert sonos.get_call_count('seek') == 1
