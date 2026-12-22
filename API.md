@@ -173,6 +173,7 @@ flowchart TD
 | | [GET /albumlist/{filter}](#get-albumlistfilter) | Get filtered album list |
 | | [GET /album/{id}](#get-albumid) | Get album details including all tracks |
 | | [GET /albumadd/{id}](#get-albumaddid) | Add entire album to queue |
+| | [GET /search/{text}](#get-searchtext) | Find songs by title and artist |
 | | [GET /album-art/{id}.png](#get-album-artidpng) | Get the cover of an album |
 | **Speaker Management** | [GET /speakers](#get-speakers) | Get list of all Sonos speakers on network |
 | | [GET /setzone/{ip}](#get-setzoneip) | Set active Sonos speaker/zone |
@@ -639,6 +640,31 @@ Add entire album to queue.
 4. Sends `queue_changed` SSE event
 
 ---
+
+#### GET /search/{text}
+Find songs that contain every word in the title or artist, in any order. Upper case, accents and punctuation do not matter. Songs that match by title come first.
+
+**Example:** `/search/harbor%20lights`
+
+**Response:** At most 100 songs, and the number of all matches
+```json
+{
+    "songs": [
+        {
+            "key": "1234",
+            "title": "Harbor Lights",
+            "artist": "Violet Transit",
+            "length": 200,
+            "album": "Neon Harbor",
+            "albumkey": "56",
+            "thumbfile": "/media/album-art/56.png"
+        }
+    ],
+    "total": 1
+}
+```
+
+Add a song to the queue with `/addsong/{key}`.
 
 #### GET /album-art/{id}.png
 Get the cover of an album as an image. The media server on port 54000 has the same path; this one lets web pages on port 8001 read the colors of the cover. An album without a cover returns an empty response.

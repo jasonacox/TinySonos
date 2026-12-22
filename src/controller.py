@@ -1039,7 +1039,7 @@ class PlaybackController:
             'artist': track.get('artist', 'Unknown'),
             'length': track.get('length', '0:00'),
             'album': self.db[str(album_id)].get('title', 'Unknown'),
-            'path': f"http://{self.mediahost}:{self.mediaport}/{requests.utils.quote(track['path'][0])}",
+            'path': f"http://{self.mediahost}:{self.mediaport}/{requests.utils.quote(track['path'][0].lstrip('/'))}",
             'akey': self.db[str(album_id)].get('key'),
             'skey': track.get('key')
         }

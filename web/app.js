@@ -45,6 +45,7 @@ const LINE = {
     minus: 'M5 12h14', plus: 'M12 5v14M5 12h14', here: 'M4 12h14M13 6l6 6-6 6',
     find: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',
     wall: 'M3 5h18v12H3zM9 21h6',
+    close: 'M6 6l12 12M18 6L6 18',
     more: 'M4 7h16M4 12h16M4 17h16',
     list: 'M4 6h11M4 11h11M4 16h6M17 18a2.500 2.500 0 1 1-2.500-2.500A2.500 2.500 0 0 1 17 18zM17 18V8l4 1.500',
     note: 'M9 18a3 3 0 1 1-3-3 3 3 0 0 1 3 3zM9 18V5l11-2v13M20 16a3 3 0 1 1-3-3 3 3 0 0 1 3 3z'
@@ -330,26 +331,73 @@ function loadLibrary() {
         playlists = lists.sort((a, b) => a.localeCompare(b));
         recent = latest.slice(0, 12);
         albums = all.sort((a, b) => String(a.title).localeCompare(String(b.title)));
-        showLibrary();
+        songs.for = '';         // Search the new library, if there is a search
+        find();
     }).catch(quiet);        // Tried again by the timer below
 }
 
 const albumTiles = list => list.map(album => `<button data-album="${esc(album.key)}"><div class="square">${cover(album.thumbfile)}</div><b>${esc(album.title)}</b><small>${esc(album.artist)}</small></button>`).join('');
 const playlistName = file => file.replace(/\.m3u8?$/i, '');
 
+// Compare text without upper case, accents and punctuation. The server does the same for songs (src/search.py).
+const fold = value => {
+    const plain = String(value === null || value === undefined ? '' : value)
+        .normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const words = plain.replace(/['\u2019\u2018`.]/g, '')
+        .replace(/[\u0000-\u002f\u003a-\u0040\u005b-\u0060\u007b-\u00bf\u2010-\u2027\u3000-\u303f]+/g, ' ').trim();
+    return words || plain.trim();       // Some names are only punctuation, like "+"
+};
+
+const FEW_SONGS = 6;        // Shown at first, so that the albums stay in view
+let songs = {for: '', list: [], total: 0, all: false, failed: false};
+
+// The server searches the songs; albums and playlists are here already
+function find() {
+    const typed = $('find').value.trim(), wanted = fold(typed);
+    $('find-clear').hidden = !$('find').value;
+    clearTimeout(find.timer);
+    if (!wanted) songs = {for: '', list: [], total: 0, all: false, failed: false};
+    const waiting = wanted && (wanted !== songs.for || songs.failed);
+    if (waiting) {
+        find.timer = setTimeout(() => {
+            const done = result => {
+                if (fold($('find').value) !== wanted) return;   // Typed on meanwhile
+                songs = Object.assign({for: wanted, all: false, failed: false}, result);
+                showLibrary();
+                $('library').classList.remove('waiting');
+                if (songs.failed) find.timer = setTimeout(find, 4000);
+            };
+            api('search/' + encodeURIComponent(typed)).then(data => done({list: data.songs, total: data.total}))
+                .catch(() => done({list: [], total: 0, failed: true}));
+        }, songs.failed ? 0 : 250);
+    }
+    showLibrary();
+    // The answer moves the list, so a tap could hit the wrong song. Take none until it is here.
+    $('library').classList.toggle('waiting', !!waiting && !songs.failed);
+}
+
+const foundSongs = () => {
+    const shown = songs.all ? songs.list : songs.list.slice(0, FEW_SONGS);
+    return `<div id="found-songs"><h2>Songs</h2>${shown.map(song => `<div class="row"><button class="open" data-album="${esc(song.albumkey)}"><span class="thumb square">${cover(song.thumbfile)}</span>${text(song.title, [song.artist, song.album, songLength(song)].filter(Boolean).join(' \u00b7 '))}</button><button class="round" data-add="addsong/${esc(encodeURIComponent(song.key))}" data-name="${esc(song.title)}" data-stay aria-label="Add ${esc(song.title)}">${icon('plus')}</button></div>`).join('')}` +
+        (shown.length < songs.list.length ? `<button class="chip wide" id="all-songs">Show ${songs.total > songs.list.length ? 'the first ' + songs.list.length : 'all ' + songs.total} songs</button>` : '') +
+        (songs.all && songs.total > songs.list.length ? `<p class="empty">There are ${songs.total} songs. Type more to find the others.</p>` : '') + '</div>';
+};
+
 let matching = [];      // Albums in the list, of which the first ones are drawn
 function showLibrary() {
-    const text = $('find').value.trim().toLowerCase();
-    const has = value => String(value || '').toLowerCase().indexOf(text) >= 0;
+    const typed = $('find').value.trim(), wanted = fold(typed), words = wanted.split(' ');
+    const has = value => { const folded = fold(value); return words.every(word => folded.indexOf(word) >= 0); };
     const lists = playlists.filter(file => has(playlistName(file)));
-    matching = (albums || []).filter(album => has(album.title) || has(album.artist));
+    matching = (albums || []).filter(album => has(`${album.title} ${album.artist}`));
     let html = '';
     if (lists.length) html += `<h2>Playlists</h2><div class="tiles">${lists.map(file => `<button class="tile" data-playlist="${esc(file)}">${icon('list')}<span>${esc(playlistName(file))}</span></button>`).join('')}</div>`;
-    if (!text && recent.length && matching.length > recent.length) html += `<h2>Recently added</h2><div class="albums">${albumTiles(recent)}</div>`;
-    if (matching.length) html += `<h2>${text ? 'Albums' : 'All albums'}</h2><div class="albums" id="all-albums"></div>`;
+    if (!wanted && recent.length && matching.length > recent.length) html += `<h2>Recently added</h2><div class="albums">${albumTiles(recent)}</div>`;
+    if (songs.list.length) html += foundSongs();        // The previous ones stay until the new ones are here
+    if (matching.length) html += `<h2>${wanted ? 'Albums' : 'All albums'}</h2><div class="albums" id="all-albums"></div>`;
+    if (songs.failed) html += '<p class="empty">The songs could not be searched. Trying again\u2026</p>';
     if (!html) {
-        html = albums === null ? '<p class="empty">Loading\u2026</p>'
-            : text ? `<div class="empty"><b>Nothing found</b>No album, artist or playlist contains \u201c${esc(text)}\u201d.</div>`
+        html = albums === null || songs.for !== wanted ? `<p class="empty">${wanted ? 'Searching' : 'Loading'}\u2026</p>`
+            : wanted ? `<div class="empty"><b>Nothing found</b>No song, album, artist or playlist matches \u201c${esc(typed)}\u201d.</div>`
             : '<div class="empty"><b>No music yet</b>Add playlists or export your albums from Plex. The README explains how.</div>';
     }
     $('library').innerHTML = html;
@@ -511,6 +559,8 @@ const buttons = {
     wall: () => { $('wall').hidden = true; },
     everywhere: () => regroup(rooms.filter(room => !room.state)
         .reduce((before, room) => before.then(() => send('speaker_join/' + room.ip)), Promise.resolve()), 'Playing everywhere'),
+    'find-clear': () => { $('find').value = ''; find(); $('find').focus(); },
+    'all-songs': () => { songs.all = true; showLibrary(); },
     clear: () => {
         const button = $('clear');
         if (!button.dataset.sure) {     // There is no way back, so ask
@@ -540,7 +590,7 @@ document.addEventListener('click', event => {
         if (!('stay' in data)) closeSheet();
     } else if (data.send) {
         closeSheet();
-        send(data.send).then(() => { toast(data.say); if (data.send === 'loaddb') loadLibrary(); refresh(); }).catch(quiet);
+        send(data.send).then(() => { toast(data.say); if (data.send === 'loaddb') { libraryKey = ''; loadLibrary(); } refresh(); }).catch(quiet);
     }
 });
 document.addEventListener('keydown', event => {
@@ -557,7 +607,8 @@ $('rooms').addEventListener('input', event => {
     sendVolume(`speaker_vol/${room.ip}/`, room.volume);
     updateLater();
 });
-$('find').addEventListener('input', showLibrary);
+$('find').addEventListener('input', () => { $('music').scrollTop = 0; find(); });
+$('find').addEventListener('keydown', event => { if (event.key === 'Enter') $('find').blur(); });   // Hide the keyboard
 document.addEventListener('scroll', event => {
     // The panes scroll on tablets, the page itself on phones
     const box = event.target === document ? document.documentElement : event.target;
@@ -624,7 +675,7 @@ setInterval(() => {
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 
 [['open-wall', 'wall'], ['open-more', 'more'], ['quieter', 'minus'], ['louder', 'plus'], ['prev', 'prev'], ['next', 'next'],
- ['shuffle', 'shuffle'], ['repeat', 'repeat'], ['find-icon', 'find']].forEach(([id, name]) => { $(id).innerHTML = icon(name); });
+ ['shuffle', 'shuffle'], ['repeat', 'repeat'], ['find-icon', 'find'], ['find-clear', 'close']].forEach(([id, name]) => { $(id).innerHTML = icon(name); });
 showTab('music');
 showNow();
 showRooms();
