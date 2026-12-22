@@ -47,6 +47,7 @@ const LINE = {
     wall: 'M3 5h18v12H3zM9 21h6',
     close: 'M6 6l12 12M18 6L6 18',
     more: 'M4 7h16M4 12h16M4 17h16',
+    up: 'M12 19V6M6 12l6-6 6 6M5 3h14',
     list: 'M4 6h11M4 11h11M4 16h6M17 18a2.500 2.500 0 1 1-2.500-2.500A2.500 2.500 0 0 1 17 18zM17 18V8l4 1.500',
     note: 'M9 18a3 3 0 1 1-3-3 3 3 0 0 1 3 3zM9 18V5l11-2v13M20 16a3 3 0 1 1-3-3 3 3 0 0 1 3 3z'
 };
@@ -82,11 +83,15 @@ const fileName = path => {                       // For songs without a title
 };
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
-function toast(text) {
-    $('toast').textContent = text;
+// Say what happened. With undo, a button takes it back.
+function toast(text, undo) {
+    const button = $('toast').lastElementChild;
+    $('toast').firstElementChild.textContent = text;
+    button.hidden = !undo;
+    button.onclick = () => { $('toast').classList.remove('show'); undo(); };
     $('toast').classList.add('show');
     clearTimeout(toast.timer);
-    toast.timer = setTimeout(() => $('toast').classList.remove('show'), 2600);
+    toast.timer = setTimeout(() => $('toast').classList.remove('show'), undo ? 7000 : 2600);
 }
 
 function fillSlider(slider) {
@@ -147,10 +152,16 @@ function showNow() {
     showWall();
 }
 
+let dragging = false, seekTime = 0;      // Position being chosen, and time of the last change
 function showPosition() {
-    const known = now.duration > 0;
-    $('progress').firstElementChild.style.width = known ? Math.min(100, 100 * now.position / now.duration) + '%' : '0';
-    $('progress').setAttribute('aria-valuenow', known ? Math.round(100 * now.position / now.duration) : 0);
+    const known = now.duration > 0, slider = $('seek');
+    slider.disabled = !known || external;       // Only our own songs can be moved
+    if (dragging && !slider.disabled) return;   // The finger decides
+    dragging = false;
+    slider.max = known ? now.duration : 1;
+    slider.value = known ? now.position : 0;
+    slider.setAttribute('aria-valuetext', clockTime(now.position));
+    fillSlider(slider);
     $('elapsed').textContent = now.title ? clockTime(now.position) : '';
     $('remaining').textContent = known ? '-' + clockTime(now.duration - now.position) : '';
 }
@@ -190,6 +201,8 @@ function loadNow() {
         // Between two of our songs, Sonos can report the previous one for a moment
         external = mismatch && (!ours.path || state.state !== 'PLAYING' || mismatches > 1);
         const position = {position: toSeconds(track.position), duration: toSeconds(track.duration)};
+        // Right after a change, Sonos can still report the old position
+        if (settling(seekTime) && ours.path && !mismatch) position.position = now.position;
         // A file from our media server is ours, also when the queue has ended and the server forgot it
         otherApp = external && !/^https?:\/\/[^/]+:54000\//.test(track.uri);
         if (ours.path) lastOurs = ours;
@@ -378,7 +391,7 @@ function find() {
 
 const foundSongs = () => {
     const shown = songs.all ? songs.list : songs.list.slice(0, FEW_SONGS);
-    return `<div id="found-songs"><h2>Songs</h2>${shown.map(song => `<div class="row"><button class="open" data-album="${esc(song.albumkey)}"><span class="thumb square">${cover(song.thumbfile)}</span>${text(song.title, [song.artist, song.album, songLength(song)].filter(Boolean).join(' \u00b7 '))}</button><button class="round" data-add="addsong/${esc(encodeURIComponent(song.key))}" data-name="${esc(song.title)}" data-stay aria-label="Add ${esc(song.title)}">${icon('plus')}</button></div>`).join('')}` +
+    return `<div id="found-songs"><h2>Songs</h2>${shown.map(song => `<div class="row"><button class="open" data-song="${esc(song.key)}" data-name="${esc(song.title)}" data-detail="${esc([song.artist, song.album].filter(Boolean).join(' \u00b7 '))}" data-from="${esc(song.albumkey)}"><span class="thumb square">${cover(song.thumbfile)}</span>${text(song.title, [song.artist, song.album, songLength(song)].filter(Boolean).join(' \u00b7 '))}</button><button class="round" data-add="addsong/${esc(encodeURIComponent(song.key))}" data-name="${esc(song.title)}" data-stay aria-label="Add ${esc(song.title)}">${icon('plus')}</button></div>`).join('')}` +
         (shown.length < songs.list.length ? `<button class="chip wide" id="all-songs">Show ${songs.total > songs.list.length ? 'the first ' + songs.list.length : 'all ' + songs.total} songs</button>` : '') +
         (songs.all && songs.total > songs.list.length ? `<p class="empty">There are ${songs.total} songs. Type more to find the others.</p>` : '') + '</div>';
 };
@@ -429,12 +442,37 @@ const closeSheet = () => { $('sheet').hidden = true; };
 const text = (title, detail) => `<div class="text"><b>${esc(title)}</b><small>${esc(detail)}</small></div>`;
 const songLength = song => toSeconds(song.length) ? clockTime(toSeconds(song.length)) : '';
 
+const addButtons = (path, name, more) => `<div class="actions">
+    <button class="main" data-add="${esc(path)}?when=now" data-name="${esc(name)}" data-done="Playing">Play now</button>
+    <button data-add="${esc(path)}?when=next" data-name="${esc(name)}" data-done="Up next:">Play next</button>
+    <button data-add="${esc(path)}" data-name="${esc(name)}">Add to queue</button>
+    ${more || '<button data-close>Close</button>'}</div>`;
+
+// What to do with a song from the library
+function openSong(song) {
+    openSheet(`<h2>${esc(song.name)}</h2><p><small>${esc(song.detail)}</small></p>
+        ${addButtons('addsong/' + encodeURIComponent(song.song), song.name, `<button data-album="${esc(song.from)}">Open album</button><button class="full" data-close>Close</button>`)}`);
+}
+
+// What to do with a song that is in the queue
+function openQueued(qid) {
+    const song = queue.filter(entry => entry.qid === qid)[0];
+    if (!song) return;
+    const name = song.title || fileName(song.path);
+    openSheet(`<h2>${esc(name)}</h2><p><small>${esc([song.artist, song.album].filter(Boolean).join(' \u00b7 '))}</small></p>
+        <div class="actions"><button class="main" data-edit="play" data-qid="${qid}">Play now</button>
+        <button data-edit="next" data-qid="${qid}">Play next</button>
+        <button data-edit="last" data-qid="${qid}">Move to the end</button>
+        <button data-edit="remove" data-qid="${qid}">Remove</button>
+        <button class="full" data-close>Close</button></div>`);
+}
+
 function openAlbum(key) {
     api('album/' + key).then(album => {
         const songs = Object.keys(album.tracks).sort((a, b) => a - b).map(number => album.tracks[number]);
         openSheet(`<div class="album-head"><div class="square">${cover(album.thumbfile)}</div><div><h2>${esc(album.title)}</h2><p><small>${esc(album.artist)} \u00b7 ${plural(songs.length, 'song')}</small></p></div></div>
-            <div class="actions"><button class="main" data-add="albumadd/${esc(key)}" data-name="${esc(album.title)}">Add to queue</button><button data-close>Close</button></div>
-            ${songs.map(song => `<div class="row">${text(song.song, songLength(song))}<button class="round" data-add="addsong/${esc(song.key)}" data-name="${esc(song.song)}" data-stay aria-label="Add ${esc(song.song)}">${icon('plus')}</button></div>`).join('')}`);
+            ${addButtons(`albumadd/${key}`, album.title)}
+            ${songs.map(song => `<div class="row"><button class="open" data-song="${esc(song.key)}" data-name="${esc(song.song)}" data-detail="${esc([song.artist || album.artist, album.title].filter(Boolean).join(' \u00b7 '))}" data-from="${esc(key)}">${text(song.song, songLength(song))}</button><button class="round" data-add="addsong/${esc(song.key)}" data-name="${esc(song.song)}" data-stay aria-label="Add ${esc(song.song)}">${icon('plus')}</button></div>`).join('')}`);
     }).catch(() => toast('Could not open this album.'));
 }
 
@@ -442,7 +480,7 @@ function openPlaylist(file) {
     const path = encodeURIComponent(file), name = playlistName(file);
     api('showplaylist/' + path).then(songs => {
         openSheet(`<h2>${esc(name)}</h2><p><small>${plural(songs.length, 'song')}</small></p>
-            <div class="actions"><button class="main" data-add="playlist/${esc(path)}" data-name="${esc(name)}">Add to queue</button><button data-close>Close</button></div>
+            ${addButtons(`playlist/${path}`, name)}
             ${songs.slice(0, 200).map(song => `<div class="row">${text(song.title || fileName(song.path), [song.artist, songLength(song)].filter(Boolean).join(' \u00b7 '))}</div>`).join('')}
             ${songs.length > 200 ? `<p class="empty">and ${songs.length - 200} more</p>` : ''}`);
     }).catch(() => toast('Could not open this playlist.'));
@@ -462,25 +500,52 @@ function openMore() {
 // Queue
 // ---------------------------------------------------------------------------
 
-let queue = [];
+let queue = [], queueKey = '';
+let queueMoved = 0;     // Time when the list changed by itself
 function loadQueue() {
     if (tab !== 'queue') {
         return api('queuedepth').then(data => { $('queue-count').textContent = data.queuedepth || ''; }).catch(quiet);
     }
-    return api('queue').then(songs => {
-        queue = songs;
-        $('queue-count').textContent = songs.length || '';
-        const minutes = Math.round(songs.reduce((sum, song) => sum + toSeconds(song.length), 0) / 60);
-        const time = minutes > 90 ? `${Math.round(minutes / 60)} hours` : plural(minutes, 'minute');
-        const scroll = $('queue').scrollTop, drawn = $('queue-list') ? $('queue-list').children.length : 0;
-        $('queue').innerHTML = songs.length
-            ? `<div class="bar"><h2>${plural(songs.length, 'song')}${minutes ? ', ' + time : ''}</h2><button class="chip" id="clear">Clear</button></div><div id="queue-list"></div>`
-            : '<div class="empty"><b>Nothing queued</b>Add an album or a playlist and it plays right away.</div><button class="chip" data-tab="music">Find music</button>';
-        do drawSongs(); while ($('queue-list') && $('queue-list').children.length < Math.min(drawn, songs.length));
-        $('queue').scrollTop = scroll;
-    }).catch(quiet);
+    return api('queue').then(songs => showQueue(songs)).catch(quiet);
 }
-const songRows = songs => songs.map(song => `<div class="row"><div class="thumb square">${cover(song.album_art)}</div>${text(song.title || fileName(song.path), [song.artist, songLength(song)].filter(Boolean).join(' \u00b7 '))}</div>`).join('');
+
+function showQueue(songs, own) {
+    const key = songs.map(song => song.qid).join();
+    if (key === queueKey && $('queue').innerHTML) return;       // Nothing new, so do not disturb the list
+    queueKey = key;
+    queue = songs;
+    if (!own) queueMoved = Date.now();
+    $('queue-count').textContent = songs.length || '';
+    const minutes = Math.round(songs.reduce((sum, song) => sum + toSeconds(song.length), 0) / 60);
+    const time = minutes > 90 ? `${Math.round(minutes / 60)} hours` : plural(minutes, 'minute');
+    const scroll = $('queue').scrollTop, drawn = $('queue-list') ? $('queue-list').children.length : 0;
+    $('queue').innerHTML = songs.length
+        ? `<div class="bar"><h2>${plural(songs.length, 'song')}${minutes ? ', ' + time : ''}</h2><button class="chip" id="clear">Clear</button></div><div id="queue-list"></div>`
+        : '<div class="empty"><b>Nothing queued</b>Add an album or a playlist and it plays right away.</div><button class="chip" data-tab="music">Find music</button>';
+    do drawSongs(); while ($('queue-list') && $('queue-list').children.length < Math.min(drawn, songs.length));
+    $('queue').scrollTop = scroll;
+}
+
+const songRows = songs => songs.map(song => {
+    const name = esc(song.title || fileName(song.path));
+    return `<div class="row"><button class="open" data-queued="${song.qid}"><span class="thumb square">${cover(song.album_art)}</span>${text(song.title || fileName(song.path), [song.artist, songLength(song)].filter(Boolean).join(' \u00b7 '))}</button>` +
+        `<button class="round" data-edit="next" data-qid="${song.qid}" aria-label="Play ${name} next">${icon('up')}</button>` +
+        `<button class="round" data-edit="remove" data-qid="${song.qid}" aria-label="Remove ${name}">${icon('close')}</button></div>`;
+}).join('');
+
+// Change one song of the queue: show it at once, and let the server confirm
+function editQueue(action, qid) {
+    const song = queue.filter(entry => entry.qid === qid)[0];
+    if (!song) return toast('This song is no longer in the queue.');
+    const name = song.title || fileName(song.path), others = queue.filter(entry => entry !== song);
+    const path = {play: `play/${qid}`, remove: `remove/${qid}`, next: `move/${qid}/0`, last: `move/${qid}/${others.length}`}[action];
+    showQueue(action === 'next' ? [song].concat(others) : action === 'last' ? others.concat([song]) : others, true);
+    send('queue/' + path).then(() => {
+        if (action === 'remove') toast(`Removed ${name}`, undoQueue);
+        else toast(action === 'play' ? `Playing ${name}` : action === 'next' ? `Up next: ${name}` : `${name} is last now`);
+    }).catch(() => { queueKey = ''; loadQueue(); });
+}
+const undoQueue = () => send('queue/undo').catch(quiet);
 
 // ---------------------------------------------------------------------------
 // Rooms
@@ -562,14 +627,8 @@ const buttons = {
     'find-clear': () => { $('find').value = ''; find(); $('find').focus(); },
     'all-songs': () => { songs.all = true; showLibrary(); },
     clear: () => {
-        const button = $('clear');
-        if (!button.dataset.sure) {     // There is no way back, so ask
-            button.dataset.sure = '1';
-            button.textContent = 'Tap again to clear';
-            setTimeout(() => { if ($('clear') === button) { delete button.dataset.sure; button.textContent = 'Clear'; } }, 4000);
-            return;
-        }
-        send('queue/clear').then(() => { toast('Queue cleared'); setTimeout(loadQueue, 300); }).catch(quiet);
+        showQueue([], true);
+        send('queue/clear').then(() => toast('Queue cleared', undoQueue)).catch(() => { queueKey = ''; loadQueue(); });
     }
 };
 
@@ -578,7 +637,12 @@ document.addEventListener('click', event => {
     const button = event.target.closest('button');
     if (!button) return;
     const data = button.dataset;
+    // The list moved just before the finger came down, so this may not be the song that was meant
+    if ($('queue').contains(button) && Date.now() - queueMoved < 400) return;
     if (buttons[button.id]) buttons[button.id]();
+    else if (data.song) openSong(data);
+    else if (data.queued) openQueued(Number(data.queued));
+    else if (data.edit) { closeSheet(); editQueue(data.edit, Number(data.qid)); }
     else if (data.tab) showTab(data.tab);
     else if (data.album) openAlbum(data.album);
     else if (data.playlist) openPlaylist(data.playlist);
@@ -586,7 +650,7 @@ document.addEventListener('click', event => {
     else if (data.move) regroup(send('setzone/' + rooms[data.move].ip), `Music moved to ${rooms[data.move].name}`);
     else if ('close' in data) closeSheet();
     else if (data.add) {
-        send(data.add).then(() => toast(`Added ${data.name}`)).catch(quiet);
+        send(data.add).then(() => toast(`${data.done || 'Added'} ${data.name}`)).catch(quiet);
         if (!('stay' in data)) closeSheet();
     } else if (data.send) {
         closeSheet();
@@ -606,6 +670,21 @@ $('rooms').addEventListener('input', event => {
     drawVolume(event.target, event.target.nextElementSibling, room.volume, true);
     sendVolume(`speaker_vol/${room.ip}/`, room.volume);
     updateLater();
+});
+$('seek').addEventListener('input', event => {
+    dragging = true;
+    now.position = Number(event.target.value);
+    $('elapsed').textContent = clockTime(now.position);
+    $('remaining').textContent = '-' + clockTime(now.duration - now.position);
+    fillSlider(event.target);
+});
+$('seek').addEventListener('change', event => {
+    dragging = false;
+    // The last second would end the song before the finger is gone
+    now.position = Math.min(Number(event.target.value), Math.max(0, now.duration - 2));
+    seekTime = Date.now();
+    showPosition();
+    send('seek/' + Math.round(now.position)).catch(loadNow);
 });
 $('find').addEventListener('input', () => { $('music').scrollTop = 0; find(); });
 $('find').addEventListener('keydown', event => { if (event.key === 'Enter') $('find').blur(); });   // Hide the keyboard
@@ -633,6 +712,7 @@ function connect() {
         showNow();
         setTimeout(loadNow, 1500);      // Sonos knows the exact position by then
     });
+    on('position_changed', data => { now.position = data.position; seekTime = Date.now(); showPosition(); });
     on('queue_changed', loadQueue);
     on('volume_changed', data => {
         if (settling(volumeTouched)) return updateLater();     // Echo of our own change
@@ -661,7 +741,7 @@ let ticks = 0;
 setInterval(() => {
     if (document.hidden) return;
     ticks++;
-    if (external || state.state === 'PLAYING') {
+    if ((external || state.state === 'PLAYING') && !dragging) {
         now.position = now.duration ? Math.min(now.duration, now.position + 1) : now.position + 1;
         showPosition();
     }

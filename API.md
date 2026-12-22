@@ -157,12 +157,17 @@ flowchart TD
 | | [GET /stop](#get-stop) | Stop playback |
 | | [GET /next](#get-next) | Skip to next song in queue |
 | | [GET /prev](#get-prev) | Play the current song from the start |
+| | [GET /seek/{seconds}](#get-seekseconds) | Go to a position in the current song |
 | | [GET /disconnect](#get-disconnect) | Disconnect from current Sonos speaker |
 | **Volume Controls** | [GET /volume/{level}](#get-volumelevel) | Set volume to specific level (0-100) |
 | | [GET /volumeup](#get-volumeup) | Increase volume by 1 |
 | | [GET /volumedown](#get-volumedown) | Decrease volume by 1 |
 | **Queue Management** | [GET /queue](#get-queue) | Get all songs in queue |
 | | [GET /queue/clear](#get-queueclear) | Clear all songs from queue |
+| | [GET /queue/remove/{qid}](#edit-the-queue) | Remove one song |
+| | [GET /queue/move/{qid}/{position}](#edit-the-queue) | Move one song |
+| | [GET /queue/play/{qid}](#edit-the-queue) | Play one song of the queue now |
+| | [GET /queue/undo](#edit-the-queue) | Put back what was removed last |
 | **Playlist Operations** | [GET /playlists](#get-playlists) | List all available playlists |
 | | [GET /showplaylist/{name}](#get-showplaylistname) | Get songs in a specific playlist |
 | | [GET /playlist/{name}](#get-playlistname) | Load playlist into queue and start playing |
@@ -355,6 +360,16 @@ Play the current song again from the start. After the queue has ended, play the 
 {"Response": "OK"}
 ```
 
+#### GET /seek/{seconds}
+Go to a position in the current song. While stopped, the song starts there on `/play`. Does nothing while another app is playing.
+
+**Example:** `/seek/95`
+
+**Response:**
+```json
+{"Response": "OK"}
+```
+
 #### GET /disconnect
 Disconnect from current Sonos speaker.
 
@@ -428,6 +443,26 @@ Clear all songs from queue.
 ```
 
 **Note:** Sends `queue_changed` SSE event.
+
+---
+
+#### Edit the Queue
+Every song in `/queue` has a `qid`. It names this entry of the queue, also if the same song is in it twice.
+
+- `/queue/remove/{qid}` - Remove the song
+- `/queue/move/{qid}/{position}` - Move the song; position 0 is next
+- `/queue/play/{qid}` - Play the song now. The others stay and follow.
+- `/queue/undo` - Put back what was removed or cleared last
+
+**Response:** `{"Response": "OK"}`, or an `Error` if the song is no longer in the queue
+
+#### Play Now or Next
+Paths that add music, `/albumadd`, `/addsong`, `/playlist` and `/playfile`, can end with:
+
+- `?when=now` - Play it now. The rest of the queue follows afterwards.
+- `?when=next` - Play it after the current song
+
+**Example:** `/albumadd/123?when=now`
 
 ---
 

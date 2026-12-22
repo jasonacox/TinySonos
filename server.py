@@ -45,7 +45,7 @@ import soco # type: ignore
 
 from src.search import SongIndex
 
-BUILD = "0.3.0"  # Song search
+BUILD = "0.4.0"  # Queue editing
 
 # Defaults
 APIPORT = 8001
@@ -180,6 +180,7 @@ controller.on_track_changed = lambda data: sse_broadcast('track_changed', data)
 controller.on_queue_changed = lambda data: sse_broadcast('queue_changed', data)
 controller.on_state_changed = lambda data: sse_broadcast('playback_state', data)
 controller.on_volume_changed = lambda data: sse_broadcast('volume_changed', data)
+controller.on_position_changed = lambda data: sse_broadcast('position_changed', data)
 
 def zone_changed(speaker):
     """Another speaker leads the zone now: use it for the API as well"""
@@ -483,6 +484,13 @@ class apihandler(BaseHTTPRequestHandler):
             self.wfile.write(fcontent)
             return
 
+        # Paths that add music can end with ?when=now or ?when=next
+        when = None
+        option = re.search(r'\?when=(now|next)$', self.path)
+        if option:
+            when = option.group(1)
+            self.path = self.path[:option.start()]
+
         if self.path== '/current':
             # What is currently playing
             try:
@@ -656,6 +664,27 @@ class apihandler(BaseHTTPRequestHandler):
         elif self.path == '/queue/clear':
             # Clear current queue
             adapter.enqueue_clear_queue()
+        elif self.path == '/queue/undo':
+            adapter.enqueue_queue_undo()
+        elif re.match(r'/queue/(remove|play|move)/', self.path):
+            # Edit one song of the queue, named by its qid
+            edit = re.match(r'/queue/(?:(remove|play)/(\d+)|move/(\d+)/(\d+))$', self.path)
+            qid = int(edit.group(2) or edit.group(3)) if edit else None
+            if qid is None or not any(song.get('qid') == qid for song in adapter.get_queue_copy()):
+                message = json.dumps({"Error": "This song is not in the queue"})
+            elif edit.group(1) == 'remove':
+                adapter.enqueue_queue_remove(qid)
+            elif edit.group(1) == 'play':
+                adapter.enqueue_queue_play(qid)
+            else:
+                adapter.enqueue_queue_move(qid, int(edit.group(4)))
+        elif self.path.startswith('/seek/'):
+            # Go to a position in the current song, in seconds
+            seconds = self.path.split('/seek/')[1]
+            if re.match(r'\d{1,6}$', seconds):
+                adapter.enqueue_seek(int(seconds))
+            else:
+                message = json.dumps({"Error": "The position must be a number of seconds"})
         elif self.path== '/play':
             adapter.enqueue_play()
         elif self.path== '/pause':
@@ -742,7 +771,7 @@ class apihandler(BaseHTTPRequestHandler):
                 song['skey'] = item['skey']
                 formatted_songs.append(song)
             
-            adapter.enqueue_add_songs(formatted_songs)
+            adapter.enqueue_add_songs(formatted_songs, when)
             message = json.dumps({"Response": "Added {} Songs".format(len(formatted_songs))})
         elif self.path.startswith('/addsong/'):
             # Load single song into queue - key in URI
@@ -770,7 +799,7 @@ class apihandler(BaseHTTPRequestHandler):
                         MEDIAPORT, song['akey'])
                 song['album_art'] = album_art
             
-                adapter.enqueue_add_songs([song])
+                adapter.enqueue_add_songs([song], when)
             
                 message = json.dumps({"Response": "Added 1 Song"})
         elif self.path.startswith('/playfile/'):
@@ -782,7 +811,7 @@ class apihandler(BaseHTTPRequestHandler):
             log.debug("Add PlayFile: {}".format(playfile))
             song['path'] = "http://%s:%d/%s" % (MEDIAHOST, MEDIAPORT, playfile)
             
-            adapter.enqueue_add_songs([song])
+            adapter.enqueue_add_songs([song], when)
             
             message = json.dumps({"Response": "Added 1 Song"})
         # TODO
@@ -844,7 +873,7 @@ class apihandler(BaseHTTPRequestHandler):
             album_id = self.path.split('/albumadd/')[1]
             if album_id.isdigit() and str(album_id) in db:
                 # Enqueue album via controller
-                adapter.enqueue_add_album(album_id)
+                adapter.enqueue_add_album(album_id, when)
                 # Get count from db for response
                 count = len(db[str(album_id)]["tracks"])
                 message = json.dumps({"Response": "Added %d Songs" % count})

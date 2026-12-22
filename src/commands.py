@@ -20,6 +20,7 @@ class CommandType(Enum):
     STOP = "stop"
     NEXT = "next"
     PREV = "prev"
+    SEEK = "seek"
     
     # Queue management
     ADD_SONG = "add_song"
@@ -27,6 +28,10 @@ class CommandType(Enum):
     ADD_PLAYLIST = "add_playlist"
     ADD_SONGS = "add_songs"
     CLEAR_QUEUE = "clear_queue"
+    QUEUE_REMOVE = "queue_remove"
+    QUEUE_MOVE = "queue_move"
+    QUEUE_PLAY = "queue_play"
+    QUEUE_UNDO = "queue_undo"
     
     # Settings
     SET_VOLUME = "set_volume"
