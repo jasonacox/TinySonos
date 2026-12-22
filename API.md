@@ -173,6 +173,7 @@ flowchart TD
 | | [GET /albumlist/{filter}](#get-albumlistfilter) | Get filtered album list |
 | | [GET /album/{id}](#get-albumid) | Get album details including all tracks |
 | | [GET /albumadd/{id}](#get-albumaddid) | Add entire album to queue |
+| | [GET /album-art/{id}.png](#get-album-artidpng) | Get the cover of an album |
 | **Speaker Management** | [GET /speakers](#get-speakers) | Get list of all Sonos speakers on network |
 | | [GET /setzone/{ip}](#get-setzoneip) | Set active Sonos speaker/zone |
 | | [GET /speaker_join/{ip}](#get-speaker_joinip) | Join speaker to current group |
@@ -636,6 +637,11 @@ Add entire album to queue.
 2. Adds all tracks to queue in order
 3. If queue was empty: Auto-starts playback
 4. Sends `queue_changed` SSE event
+
+---
+
+#### GET /album-art/{id}.png
+Get the cover of an album as an image. The media server on port 54000 has the same path; this one lets web pages on port 8001 read the colors of the cover. An album without a cover returns an empty response.
 
 ---
 

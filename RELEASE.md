@@ -5,9 +5,8 @@
 Ideas in rough order. Suggestions and pull requests are welcome.
 
 ### Next
-- [ ] **Touch-first web page** for tablets and kitchen screens: large controls, clear cover art, a "now playing" view for the wall
-- [ ] **Search and Artists**: both menus are placeholders today
-- [ ] **Edit the queue**: remove a song, move it, play it next
+- [ ] **Search for songs**: the new page finds albums, artists and playlists
+- [ ] **Edit the queue**: remove a song, move it, play it next, play an album now
 - [ ] **Keep the queue** when TinySonos restarts or is updated
 - [ ] **Jump within a song**: the progress bar only shows the position today
 
@@ -23,7 +22,27 @@ Ideas in rough order. Suggestions and pull requests are welcome.
 
 ---
 
-## v0.1.3 - Move the Music (Current)
+## v0.2.0 - Made for Touch (Current)
+
+### ✨ New Web Page
+- **Built for tablets, kitchen screens and phones**: what is playing is always in view, and every control is large enough for a finger.
+- **Takes its colors from the album cover.**
+- **Music**: playlists, recently added and all albums in one place, with a search for albums, artists and playlists.
+- **Rooms**: switch rooms on and off, set each volume, move the music to another room, or play everywhere.
+- **Wall view**: cover, song and a large clock.
+- Shows when another app is playing on the speakers, and when the speakers or TinySonos do not answer.
+- Loads nothing from the internet and avoids recent browser features, for screens with old browsers.
+- The previous page is still there: open the menu, then **Classic page**, or go to `/classic.html`.
+
+### 🔒 Security
+- The web server no longer returns files outside of its `web` folder. Before, anyone on the network could read other files with a crafted address. Please update.
+
+### 🔧 API
+- `/album-art/{id}.png` returns album covers from the main port as well.
+
+---
+
+## v0.1.3 - Move the Music
 
 ### 🎵 Playback
 - **Switching zones moves the music**: the current song continues in the new zone where it was, and the previous zone stops. Before, the old zone played on and the new one started with the next song. If the music is paused, it stays silent until you press Play.

@@ -35,6 +35,7 @@ import sys
 import socket
 import os
 import random
+import re
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from socketserver import ThreadingMixIn 
 from RangeHTTPServer import RangeRequestHandler  # type: ignore
@@ -42,7 +43,7 @@ from queue import Empty
 from soco.events import event_listener
 import soco # type: ignore
 
-BUILD = "0.1.3"  # Switching zones moves the music
+BUILD = "0.2.0"  # Touch-first web page
 
 # Defaults
 APIPORT = 8001
@@ -208,8 +209,9 @@ def get_static(web_root, fpath):
     if fpath.startswith("/"):
         fpath = fpath[1:]
     fpath = fpath.split("?")[0]
-    freq = os.path.join(web_root, fpath)
-    if os.path.exists(freq):
+    root = os.path.realpath(web_root)
+    freq = os.path.realpath(os.path.join(root, fpath))
+    if freq.startswith(root + os.sep) and os.path.isfile(freq):  # Nothing outside of web_root
         ext = os.path.splitext(fpath)[1]
         if ext in CTMAP:
             ftype = CTMAP[ext]
@@ -455,6 +457,21 @@ class apihandler(BaseHTTPRequestHandler):
                 log.info(f"SSE: Client removed, remaining clients: {len(sse_clients)}")
             return
             
+        if re.match(r'/album-art/\d+\.png$', self.path):
+            # Album covers, also from the media server. The web page reads their
+            # colors, which browsers only allow for images from its own server.
+            try:
+                with open(MEDIAPATH + self.path, 'rb') as f:
+                    fcontent = f.read()
+            except OSError:
+                fcontent = b''
+            self.send_header('Content-type', 'image/png')
+            self.send_header('Content-Length', str(len(fcontent)))
+            self.send_header('Cache-Control', 'max-age=86400')
+            self.end_headers()
+            self.wfile.write(fcontent)
+            return
+
         if self.path== '/current':
             # What is currently playing
             try:
@@ -829,6 +846,7 @@ class apihandler(BaseHTTPRequestHandler):
             if fcontent:
                 self.send_header('Content-type','{}'.format(ftype))
                 self.send_header('Content-Length', str(len(fcontent)))
+                self.send_header('Cache-Control', 'no-cache')  # New page after an update
                 self.end_headers()
                 self.wfile.write(fcontent)
                 return

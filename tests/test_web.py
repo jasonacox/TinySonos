@@ -1,0 +1,85 @@
+"""
+Tests for the web page: what the server delivers, and that the page fits the server.
+"""
+
+import http.client
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tests.test_server import media, serve, server  # noqa: F401  (fixtures)
+
+ROOT = Path(__file__).resolve().parents[1]
+WEB = ROOT / 'web'
+
+
+@pytest.fixture
+def fetch(server):  # noqa: F811
+    """GET a path exactly as given (requests would clean it up); returns (headers, body)"""
+    httpd, base = serve(server, server.apihandler)
+
+    def get(path):
+        connection = http.client.HTTPConnection('127.0.0.1', httpd.server_port, timeout=5)
+        connection.request('GET', path)
+        response = connection.getresponse()
+        return dict(response.getheaders()), response.read()
+    yield get
+    httpd.shutdown()
+    httpd.server_close()
+
+
+@pytest.mark.parametrize('path, kind', [('/', 'text/html'), ('/app.js', 'application/x-javascript'),
+                                        ('/app.css', 'text/css'), ('/classic.html', 'text/html')])
+def test_page_files(fetch, path, kind):
+    headers, body = fetch(path)
+    assert headers['Content-type'] == kind
+    assert headers['Cache-Control'] == 'no-cache'
+    assert body == (WEB / (path.strip('/') or 'index.html')).read_bytes()
+
+
+@pytest.mark.parametrize('path', ['/../server.py', '/../../etc/passwd', '//etc/passwd', '/x/../../server.py',
+                                  f'/{ROOT}/server.py', '/album-art/../server.py', '/album-art/../db.json'])
+def test_files_outside_of_web_are_not_served(fetch, path):
+    _, body = fetch(path)
+    assert body == b'404 Error'
+
+
+def test_album_cover(fetch, media):  # noqa: F811
+    (media / 'album-art').mkdir()
+    (media / 'album-art' / '7.png').write_bytes(b'cover')
+    headers, body = fetch('/album-art/7.png')
+    assert (headers['Content-type'], body) == ('image/png', b'cover')
+    assert fetch('/album-art/8.png')[1] == b''
+
+
+def test_page_only_uses_existing_endpoints():
+    """Every path that app.js asks for is handled by server.py"""
+    script, handler = (WEB / 'app.js').read_text(), (ROOT / 'server.py').read_text()
+    paths = set(re.findall(r"(?:api|send|sendVolume|EventSource)\([`']/?([\w-]+)", script))
+    paths |= set(re.findall(r'data-(?:send|add)="([\w-]+)', script))
+    assert {'state', 'current', 'speakers', 'setzone', 'playlist', 'events'} <= paths
+    missing = [path for path in paths if not re.search(f"""/{path}['"/]""", handler)]
+    assert missing == []
+
+
+def test_page_needs_no_internet():
+    for name in ('index.html', 'app.css', 'app.js'):
+        links = re.findall(r'(?:src|href)="(https?:[^"]+)|url\((https?:[^)]+)|import .*(https?:\S+)', (WEB / name).read_text())
+        assert links == [], name
+
+
+def test_page_avoids_recent_browser_features():
+    """Kitchen screens can have browsers that are many years old"""
+    script, style = (WEB / 'app.js').read_text(), (WEB / 'app.css').read_text()
+    code = re.sub(r'/\*.*?\*/|//[^\n]*', '', script, flags=re.S)
+    assert not re.search(r'\w\?\.\w|\?\?|\.(replaceAll|at|flat|flatMap|fromEntries|allSettled)\(|\|\|=|&&=', code)
+    rules = re.sub(r'/\*.*?\*/', '', style, flags=re.S)
+    assert not re.search(r'color-mix|aspect-ratio|inset:|(?<!grid-)(?<!column-)gap:|\d[ds]v[hw]|:has\(|:is\(|clamp\(', rules)
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='needs Node.js')
+def test_script_syntax():
+    subprocess.run(['node', '--check', str(WEB / 'app.js')], check=True)
