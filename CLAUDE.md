@@ -580,11 +580,9 @@ test: Add tests for queue management
 
 ### Before Committing
 
-1. Test with `USE_NEW_CONTROLLER=true`
-2. Test with `USE_NEW_CONTROLLER=false`
-3. Check for console errors
-4. Update relevant documentation
-5. Run tests if available
+1. Run `python -m pytest`
+2. Check for console errors
+3. Update relevant documentation
 
 ---
 

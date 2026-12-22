@@ -338,6 +338,61 @@ def test_unrelated_dead_speaker_does_not_matter(controller, house):
     test_missing_speaker_returns(controller, house, rebooted=False)
 
 
+# Switching to another zone
+
+@pytest.fixture
+def switch(controller, house, monkeypatch):
+    speakers = {s.ip_address: s for s in house}
+    monkeypatch.setattr('soco.SoCo', lambda ip: speakers[ip])
+    return lambda ip: send(controller, CommandType.SWITCH_ZONE, zone_ip=ip)
+
+
+def test_song_moves_to_the_new_zone(controller, house, switch):
+    a, b, c, d = house
+    switch('d')
+    assert (title(controller), d.state, a.state) == ('A', "PLAYING", "STOPPED")
+    assert ('seek', '0:01:00') in d.call_log
+    assert queued(controller) == ['B', 'C']
+    time.sleep(SETTLE)
+    assert members(a) == {'a', 'b', 'c'}  # Its speakers are not pulled along
+    next_song_plays(controller, d)
+    assert a.state == "STOPPED"
+
+
+def test_choosing_a_speaker_of_the_same_zone_changes_nothing(controller, house, switch):
+    a, b, c, d = house
+    switch('b')
+    assert controller.sonos is a
+    assert (a.state, a.get_call_count('play_uri'), a.get_call_count('stop')) == ("PLAYING", 1, 1)
+
+
+def test_old_zone_playing_something_else_is_not_stopped(controller, house, switch):
+    a, b, c, d = house
+    a.current_uri = 'x-sonos-spotify:other'
+    switch('d')
+    assert (a.state, d.state) == ("PLAYING", "PLAYING")
+
+
+@pytest.mark.parametrize('command, position', [(CommandType.PAUSE, '0:01:00'), (CommandType.STOP, None)])
+def test_switching_while_silent_stays_silent_until_play(controller, house, switch, command, position):
+    a, b, c, d = house
+    send(controller, command)
+    switch('d')
+    time.sleep(SETTLE)
+    assert d.state == "STOPPED"
+    send(controller, CommandType.PLAY)
+    assert (title(controller), d.state, a.state == "PLAYING") == ('A', "PLAYING", False)
+    assert [call[1] for call in d.call_log if call[0] == 'seek'] == ([position] if position else [])
+
+
+def test_switching_to_a_dead_zone_changes_nothing(controller, house, switch):
+    a, b, c, d = house
+    d.online = False
+    switch('d')
+    assert controller.sonos is a
+    assert a.state == "PLAYING"
+
+
 # The keeper by itself
 
 def plays_ours(speaker):

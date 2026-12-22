@@ -42,7 +42,7 @@ from queue import Empty
 from soco.events import event_listener
 import soco # type: ignore
 
-BUILD = "0.1.2"  # The music keeps going when speakers or the network fail
+BUILD = "0.1.3"  # Switching zones moves the music
 
 # Defaults
 APIPORT = 8001
@@ -138,6 +138,7 @@ sse_state = {
 
 # Set up Sonos
 from src.discovery import discover_speakers, find_coordinator
+from src.zone import reachable as speaker_reachable
 sonos = find_coordinator()
 if sonos is None:
     log.error("No Sonos speakers found on the network - is a speaker powered on "
@@ -600,16 +601,19 @@ class apihandler(BaseHTTPRequestHandler):
                 adapter.enqueue_set_volume(int(updown))
             message = json.dumps({"Response": "OK"})
         elif self.path.startswith('/setzone/'):
-            zone = self.path.split('/setzone/')[1]
+            new_zone = self.path.split('/setzone/')[1]
             try:
-                # Switch controller to the specified coordinator
+                speaker = soco.SoCo(new_zone)
+                if not speaker_reachable(speaker):
+                    raise ConnectionError(f"{new_zone} does not answer")
+                sonos = speaker.group.coordinator
+                zone = new_zone
+                # The controller moves the music
                 adapter.enqueue_switch_zone(zone)
-                # Also update global sonos reference for speaker list queries
-                sonos = soco.SoCo(zone).group.coordinator
                 log.info(f"Switched coordinator to {zone} ({sonos.player_name})")
                 message = json.dumps({"Response": "OK", "coordinator": zone, "name": sonos.player_name})
             except Exception as e:
-                log.error(f"Failed to switch to zone {zone}: {e}")
+                log.error(f"Failed to switch to zone {new_zone}: {e}")
                 message = json.dumps({"Error": str(e)})
         elif self.path == '/stats':
             # Give Internal Stats
@@ -650,11 +654,14 @@ class apihandler(BaseHTTPRequestHandler):
         elif self.path=='/toggle/shuffle':
             adapter.enqueue_toggle_shuffle()
         elif self.path== '/rescan':
-            # rescan/rediscover sonos system zones (keep current zone if none found)
-            coordinator = find_coordinator()
-            if coordinator is not None:
-                sonos = coordinator
-                zone = sonos.ip_address
+            # Look for speakers again. The zone only changes if it no longer answers.
+            if not speaker_reachable(sonos):
+                coordinator = find_coordinator()
+                if coordinator is not None:
+                    sonos = coordinator
+                    zone = sonos.ip_address
+                    adapter.enqueue_switch_zone(zone)
+            message = json.dumps({"Response": "OK", "zone": zone})
         elif self.path== '/sonos':
             s = {}
             s['household_id'] = sonos.household_id

@@ -41,11 +41,9 @@ DROP_PREFIX="/media"
 # OPTIONAL CONFIGURATION
 # ============================================================================
 
-# Uncomment and edit these if you want to customize server behavior:
-# API_PORT=8001           # API server port (default: 8001)
-# MEDIA_PORT=54000        # Media server port (default: 54000)
-# DEBUG_MODE=True         # Enable debug logging (default: False)
-# SPEAKER="Family Room"   # Default Sonos speaker name
+# See the settings in README.md. Add them to the docker command below, e.g.
+#   -e MEDIAHOST="10.0.1.5"   # Address the speakers use to get the music
+#   -e DEBUGMODE=True         # Log every web request
 
 # ============================================================================
 # DOCKER RUN COMMAND

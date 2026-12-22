@@ -147,6 +147,7 @@ class PlaybackController:
         # Written by other threads, read by the controller
         self._fetches = deque(maxlen=100)  # (path, time) of files requested from the media server
         self._unconfirmed: Optional[CommandType] = None  # Pause or stop that may not have arrived
+        self._resume_at: Optional[str] = None  # Set if Play has to send the song to a new zone
         self._position: Optional[str] = None  # Last position seen in the current song
 
         self._keeper = zone.ZoneKeeper()
@@ -373,6 +374,7 @@ class PlaybackController:
         """Send a song to Sonos."""
         self._attempt_at = time.monotonic()
         self._position = None
+        self._resume_at = None
         self._unconfirmed = None
         try:
             self.sonos.play_uri(song['path'])
@@ -507,7 +509,10 @@ class PlaybackController:
         try:
             self._reach_leader()
             self._unconfirmed = None
-            self.sonos.play()
+            if self.playing and self._resume_at is not None:
+                self._continue_song(self.playing, self._resume_at)
+            else:
+                self.sonos.play()
             if not self.playing and self._is_our_track(self.sonos, self._finished):
                 self.playing = self._finished  # Replaying the last song
                 self._notify_track_changed()
@@ -624,10 +629,7 @@ class PlaybackController:
                 coordinator.unjoin(timeout=5)
             self._use_speaker(coordinator)
             if self.playing and not self._plays(coordinator, self.playing):
-                position = self._position
-                self._play_song(self.playing)
-                if seconds(position):
-                    coordinator.seek(position)
+                self._continue_song(self.playing, self._position)
         except (requests.exceptions.ConnectionError, SoCoSlaveException) as e:
             log.warning(f"Speaker not available, waiting for one: {e}")
             self._wait([self.playing] if self.playing else [], delay=1)
@@ -903,20 +905,64 @@ class PlaybackController:
         self._notify_state_changed()
         log.info(f"Shuffle: {'ON' if self.shuffle else 'OFF'}")
     
+    @changes_transport
     def _handle_switch_zone(self, data: Dict):
-        """Switch to different Sonos zone"""
+        """Switch to another Sonos zone; the current song moves there and goes on where it was"""
         zone_ip = data.get('zone_ip')
-        if zone_ip:
+        if not zone_ip:
+            return
+        try:
+            import soco
+            speaker = soco.SoCo(zone_ip)
+            if not zone.reachable(speaker):
+                log.error(f"Cannot switch to zone {zone_ip}: it does not answer")
+                return
+            speaker = speaker.group.coordinator
+        except Exception as e:
+            log.error(f"Error switching zone: {e}")
+            return
+        if speaker is self.sonos:
+            return
+
+        song, position = self.playing, self._position
+        if self.state == "PLAYING" and song:
+            self._stop_old_zone(song)
+        with self._keeper.lock:  # Not in the middle of a check of the old zone
+            self.sonos = speaker
+            self._keeper.reset()
+        self._unconfirmed = None
+        log.info(f"Switched to zone: {zone_ip}")
+
+        if self.state == "PLAYING" and song:
             try:
-                import soco
-                speaker = soco.SoCo(zone_ip).group.coordinator
-                with self._keeper.lock:  # Not in the middle of a check of the old zone
-                    self.sonos = speaker
-                    self._keeper.reset()
-                log.info(f"Switched to zone: {zone_ip}")
+                self._continue_song(song, position)
+            except (requests.exceptions.ConnectionError, SoCoSlaveException) as e:
+                log.warning(f"Speaker not available, waiting for one: {e}")
+                self._wait([song], delay=1)
             except Exception as e:
-                log.error(f"Error switching zone: {e}")
-    
+                log.error(f"Error playing in zone {zone_ip}: {e}")  # The monitor sees that it did not start
+        elif song:
+            # The new zone does not have our song yet, so Play has to send it
+            self._resume_at = position or '' if self.state == "PAUSED" else ''
+
+    def _stop_old_zone(self, song: Dict):
+        """Stop our song where it plays now, but nothing that someone else started there."""
+        try:
+            self._reach_leader()
+            if self._plays(self.sonos, song):
+                self.sonos.stop()
+        except Exception as e:
+            log.warning(f"Could not stop the previous zone: {e}")
+
+    def _continue_song(self, song: Dict, position: Optional[str]):
+        """Play a song on the current speaker from a position (H:MM:SS) that was reached elsewhere."""
+        self._play_song(song)
+        if seconds(position):
+            try:
+                self.sonos.seek(position)
+            except Exception as e:
+                log.warning(f"Could not continue at {position}, playing from the start: {e}")
+
     # ========================================================================
     # HELPER METHODS
     # ========================================================================

@@ -42,10 +42,7 @@ export DEBUGMODE=True
 # ============================================================================
 
 # Uncomment and edit these if you want to customize server behavior:
-# export APIPORT=8001          # API server port (default: 8001)
-# export MEDIAPORT=54000       # Media server port (default: 54000)
-# export DEBUGMODE=True        # Enable debug logging (default: False)
-# export SPEAKER="Family Room" # Default Sonos speaker name
+# export MEDIAHOST="10.0.1.5"  # Address the speakers use to get the music
 
 # ============================================================================
 # SETUP AND RUN

@@ -118,9 +118,40 @@ def test_no_speakers_answer(server, get, monkeypatch):
     monkeypatch.setattr(server, 'find_coordinator', lambda: None)
     monkeypatch.setattr(server, 'discover_speakers', lambda: [])
     zone = server.zone
-    assert get('/rescan') == {'Response': 'OK'}
+    server.sonos.online = False
+    assert get('/rescan') == {'Response': 'OK', 'zone': zone}
     assert get('/speakers') == {}
     assert get('/state')['zone'] == zone
+
+
+def test_rescan_keeps_a_zone_that_answers(server, get, monkeypatch):
+    other = MockSonos(ip_address='10.0.0.2')
+    monkeypatch.setattr(server, 'find_coordinator', lambda: other)
+    before = server.zone
+    assert get('/rescan') == {'Response': 'OK', 'zone': before}
+
+
+def test_rescan_moves_playback_if_the_zone_is_gone(server, get, monkeypatch):
+    other = MockSonos(ip_address='10.0.0.2', song_duration=None)
+    get('/albumadd/1')
+    wait_for(lambda: get('/playing').get('title') == 'Song 1')
+    monkeypatch.setattr(server, 'find_coordinator', lambda: other)
+    monkeypatch.setattr(soco, 'SoCo', lambda ip: other)
+    server.sonos.online = False
+    assert get('/rescan') == {'Response': 'OK', 'zone': '10.0.0.2'}
+    wait_for(lambda: other.state == 'PLAYING')
+    assert server.controller.sonos is other
+    assert get('/playing')['title'] == 'Song 1'
+
+
+def test_setzone_to_a_dead_speaker_changes_nothing(server, get, monkeypatch):
+    dead = MockSonos(ip_address='10.0.0.2')
+    dead.online = False
+    monkeypatch.setattr(soco, 'SoCo', lambda ip: dead)
+    before = server.zone, server.sonos
+    assert 'does not answer' in get('/setzone/10.0.0.2')['Error']
+    assert (server.zone, server.sonos) == before
+    assert server.controller.sonos is before[1]
 
 
 def test_startup_without_speaker_exits(monkeypatch):
