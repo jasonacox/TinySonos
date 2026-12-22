@@ -35,7 +35,7 @@ Host networking lets TinySonos find the speakers. It works on Linux. On macOS an
 
 - **Music that keeps going:** the next song starts as soon as one ends. If a speaker drops off the WiFi, the others play on and it is added again when it returns.
 - **Made for touch:** large controls for tablets and kitchen screens, colors from the album cover, and a wall view with a clock.
-- **Playlists and albums:** play M3U playlists, or browse and search albums with cover art.
+- **Playlists and albums:** play M3U playlists, or browse albums with cover art. The search finds songs, albums, artists and playlists.
 - **Rooms:** group speakers, set the volume for each one, and move the music to another room.
 - **Plays well with others:** pausing from the Sonos app or Alexa is respected, and speakers you move to another group are left alone.
 - **Live updates:** every open screen shows the same song, queue and volume.

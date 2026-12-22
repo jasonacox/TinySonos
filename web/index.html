@@ -64,7 +64,7 @@ appliances often run old browsers. The previous page is classic.html.
                 <button role="tab" id="tab-rooms" data-tab="rooms" aria-controls="rooms">Rooms<i id="rooms-count"></i></button>
             </div>
             <div class="pane" id="music" role="tabpanel" aria-labelledby="tab-music">
-                <label class="find"><span id="find-icon"></span><input id="find" type="search" placeholder="Find an album, artist or playlist" autocomplete="off" autocorrect="off" spellcheck="false"></label>
+                <label class="find"><span id="find-icon"></span><input id="find" type="search" enterkeyhint="search" placeholder="Songs, albums, artists" autocomplete="off" autocorrect="off" spellcheck="false"><button id="find-clear" aria-label="Clear search" hidden></button></label>
                 <div id="library"></div>
             </div>
             <div class="pane" id="queue" role="tabpanel" aria-labelledby="tab-queue" hidden></div>

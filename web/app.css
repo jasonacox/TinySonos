@@ -91,6 +91,8 @@ input[type=range]::-moz-range-thumb { width: 30px; height: 30px; border: 0; bord
 .bar { min-height: 48px; margin-bottom: 14px; }
 .find { height: 58px; padding: 0 18px; border-radius: 18px; background: var(--card); }
 .find input { flex: 1; height: 100%; border: 0; background: none; color: inherit; font: inherit; font-size: 18px; -webkit-appearance: none; appearance: none; -webkit-user-select: text; user-select: text; }
+.find input::-webkit-search-cancel-button { display: none; }
+#find-clear { width: 48px; height: 48px; margin-right: -10px; display: flex; align-items: center; justify-content: center; flex: none; }
 .find:focus-within { box-shadow: 0 0 0 3px var(--accent); }
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); grid-gap: 12px; }
 .tile { text-align: left; min-height: 68px; padding: 10px 14px; border-radius: 16px; background: var(--card); font-weight: 600; }
@@ -102,6 +104,10 @@ input[type=range]::-moz-range-thumb { width: 30px; height: 30px; border: 0; bord
 .albums b, .albums small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .row { min-height: 68px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .row .text { flex: 1; }
+.row .open { flex: 1; display: flex; align-items: center; text-align: left; min-height: 52px; }
+.row .open .text { margin-left: 12px; }
+.row .text b, .row .text small { overflow: hidden; text-overflow: ellipsis; }
+.pane .chip.wide { width: 100%; justify-content: center; margin-top: 14px; }
 .thumb { width: 52px; border-radius: 10px; flex: none; }
 .empty { color: var(--muted); padding: 24px 0; }
 .empty b { display: block; color: var(--text); font-size: 20px; margin-bottom: 6px; }

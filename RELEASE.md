@@ -5,7 +5,6 @@
 Ideas in rough order. Suggestions and pull requests are welcome.
 
 ### Next
-- [ ] **Search for songs**: the new page finds albums, artists and playlists
 - [ ] **Edit the queue**: remove a song, move it, play it next, play an album now
 - [ ] **Keep the queue** when TinySonos restarts or is updated
 - [ ] **Jump within a song**: the progress bar only shows the position today
@@ -22,7 +21,21 @@ Ideas in rough order. Suggestions and pull requests are welcome.
 
 ---
 
-## v0.2.0 - Made for Touch (Current)
+## v0.3.0 - Find the Song (Current)
+
+### ✨ New
+- **Search for songs** by title and artist, together with albums and playlists. Words can be in any order, and accents and punctuation do not matter: `beyonce` finds Beyoncé.
+- Tap a found song to see its album, or **+** to add it to the queue.
+
+### 🐛 Bug Fixes
+- A file that Sonos cannot play is now also skipped if it was added as a single song. Before, TinySonos tried it again and again.
+
+### 🔧 API
+- `/search/{text}` finds songs.
+
+---
+
+## v0.2.0 - Made for Touch
 
 ### ✨ New Web Page
 - **Built for tablets, kitchen screens and phones**: what is playing is always in view, and every control is large enough for a finger.

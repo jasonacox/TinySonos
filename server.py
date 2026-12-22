@@ -43,7 +43,9 @@ from queue import Empty
 from soco.events import event_listener
 import soco # type: ignore
 
-BUILD = "0.2.0"  # Touch-first web page
+from src.search import SongIndex
+
+BUILD = "0.3.0"  # Song search
 
 # Defaults
 APIPORT = 8001
@@ -122,6 +124,7 @@ db_artists = {}
 db_songs = {}
 db_songkey = {}
 db_filetime = 0
+song_index = SongIndex({})
 
 # Global Variables
 running = True
@@ -232,7 +235,7 @@ def detect_ip_address():
 
 def load_db():
     """ Load database and index """
-    global db, db_added, db_albums, db_artists, db_songs, db_songkey, db_filetime
+    global db, db_added, db_albums, db_artists, db_songs, db_songkey, db_filetime, song_index
     try:
         filetime = os.path.getmtime("%s/db.json" % MEDIAPATH)
         if filetime > db_filetime:
@@ -253,6 +256,7 @@ def load_db():
             # Loading replaces these dicts, so hand the new ones to the controller
             controller.db = db
             controller.db_songkey = db_songkey
+            song_index = SongIndex(db)
             log.info("DB Loaded: %d albums, %d songs, %d artists" % (len(db_albums), len(db_songs), len(db_artists)))
     except:
         log.info("Error loading song metabase data.")
@@ -748,8 +752,9 @@ class apihandler(BaseHTTPRequestHandler):
             song['artist'] = item['artist']
             song['length'] = item['length']
             song['album'] = db[str(db_songkey[key][0])]['title']
-            song['path'] = "http://%s:%d/%s" % (MEDIAHOST, 
-                MEDIAPORT, requests.utils.quote(item['path'][0]))
+            # One slash, or the controller does not recognize the file when Sonos asks for it
+            song['path'] = "http://%s:%d/%s" % (MEDIAHOST,
+                MEDIAPORT, requests.utils.quote(item['path'][0].lstrip('/')))
             album_art = None
             song['akey'] = db_songkey[key][0]
             song['skey'] = key
@@ -792,6 +797,11 @@ class apihandler(BaseHTTPRequestHandler):
                     a["tracks"] = len(db[str(key)]["tracks"])
                     albums.append(a)
             message = json.dumps(albums)
+        elif self.path.startswith('/search/'):
+            # Find songs by title and artist
+            load_db()
+            songs, total = song_index.search(requests.utils.unquote(self.path.split('/search/', 1)[1]))
+            message = json.dumps({"songs": songs, "total": total})
         elif self.path.startswith("/album/"):
             album_id = self.path.split('/album/')[1]
             if album_id.isdigit() and str(album_id) in db:
