@@ -12,6 +12,7 @@ const $ = id => document.getElementById(id);
 const esc = text => String(text === null || text === undefined ? '' : text)
     .replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 
+const LIBRARY_AGE = 15 * 60;    // Seconds until an open page looks for new music
 const PAGE_SIZE = 60;       // Albums or songs added to a list at a time
 const VOLUME_STEP = 2;
 const EMPTY = {title: '', artist: '', album: '', art: '', position: 0, duration: 0};
@@ -19,9 +20,11 @@ const EMPTY = {title: '', artist: '', album: '', art: '', position: 0, duration:
 // What the page knows
 let state = {state: 'STOPPED', repeat: false, shuffle: false, volume: 0, zone: null};
 let now = Object.assign({}, EMPTY);
-let external = false;       // Another app is playing on our speakers
+let external = false;       // Something is playing that is not our current song
+let otherApp = false;       // ... and it comes from another app
+let lastOurs = {};
 let rooms = [];
-let albums = null, recent = [], playlists = [];
+let albums = null, recent = [], playlists = [];     // albums is null until loaded
 let tab = 'music';
 let live = false;           // Server-sent events are connected
 
@@ -130,7 +133,7 @@ function showNow() {
     const playing = external || state.state === 'PLAYING';
     $('title').textContent = now.title || 'Nothing playing';
     const about = [now.artist, now.album].filter(Boolean).join(' \u00b7 ');
-    $('artist').textContent = external ? ['From another app', about].filter(Boolean).join(' \u00b7 ') : about;
+    $('artist').textContent = external && otherApp ? ['From another app', about].filter(Boolean).join(' \u00b7 ') : about;
     if ($('art').dataset.src !== now.art) {
         $('art').dataset.src = now.art;
         $('art').innerHTML = cover(now.art);
@@ -186,10 +189,14 @@ function loadNow() {
         // Between two of our songs, Sonos can report the previous one for a moment
         external = mismatch && (!ours.path || state.state !== 'PLAYING' || mismatches > 1);
         const position = {position: toSeconds(track.position), duration: toSeconds(track.duration)};
-        if (external) now = Object.assign(fromMetadata(track), position);
+        // A file from our media server is ours, also when the queue has ended and the server forgot it
+        otherApp = external && !/^https?:\/\/[^/]+:54000\//.test(track.uri);
+        if (ours.path) lastOurs = ours;
+        if (external && !otherApp) ours = samePath(track.uri, lastOurs.path || '') ? lastOurs : {path: track.uri};
+        if (otherApp) now = Object.assign(fromMetadata(track), position);
         else if (ours.path) {
             now = Object.assign({title: ours.title || fileName(ours.path), artist: ours.artist || '', album: ours.album || '',
-                                 art: ours.album_art || ''}, answered && !mismatch ? position : {position: 0, duration: toSeconds(ours.length)});
+                                 art: ours.album_art || ''}, answered && (!mismatch || external) ? position : {position: 0, duration: toSeconds(ours.length)});
         } else now = Object.assign({}, EMPTY);
         showNow();
     }).catch(() => reachable(false));
@@ -197,7 +204,8 @@ function loadNow() {
 
 function loadState() {
     return api('state').then(data => {
-        Object.assign(state, data);
+        const volume = settling(volumeTouched) ? state.volume : data.volume;
+        Object.assign(state, data, {volume: volume});
         showNow();
         showVolume();
     }).catch(() => reachable(false));
@@ -263,39 +271,67 @@ function sendVolume(path, value) {
     }, 200);
 }
 
-let touched = 0;        // Time of the last volume change here; ignore echoes for a moment
+// Times of the last change here. Updates that arrive right after it can be older, so they wait.
+const SETTLE = 1500;
+let volumeTouched = 0, roomTouched = 0;
+const settling = since => Date.now() - since < SETTLE;
+
 function showVolume() {
-    if (Date.now() - touched < 1500) return;
-    drawVolume($('volume'), $('volume-value'), state.volume);
+    if (!settling(volumeTouched)) drawVolume($('volume'), $('volume-value'), state.volume);
 }
-function drawVolume(slider, output, value) {
-    slider.max = Math.max(50, value);       // 50 protects against accidents, but do not lie if it is louder
+function drawVolume(slider, output, value, dragging) {
+    // 50 protects against accidents, but do not lie if it is louder. Keep the scale while it moves.
+    if (!dragging || value > slider.max) slider.max = Math.max(50, value);
     slider.value = value;
     output.textContent = value;
     fillSlider(slider);
 }
 function setVolume(value) {
-    value = Math.max(0, Math.min(Number($('volume').max), value));
-    touched = Date.now();
+    value = Math.max(0, Math.min(Math.max($('volume').max, state.volume), value));
+    volumeTouched = Date.now();
     state.volume = value;
-    drawVolume($('volume'), $('volume-value'), value);
+    drawVolume($('volume'), $('volume-value'), value, true);
     sendVolume('volume/', value);
-    clearTimeout(setVolume.timer);
-    setVolume.timer = setTimeout(loadRooms, 1200);      // The rooms follow the group
+    updateLater();
+}
+// The volume of all rooms and of each room depend on each other: read both after a change
+function updateLater() {
+    clearTimeout(updateLater.timer);
+    updateLater.timer = setTimeout(() => { loadState(); loadRooms(); }, SETTLE + 200);
+}
+
+// Plus and minus start from the real volume, which a room, another screen or the Sonos app may have changed
+let steps = 0, reading = false;
+function stepVolume(step) {
+    if (settling(volumeTouched)) return setVolume(state.volume + step);
+    steps += step;
+    if (reading) return;
+    reading = true;
+    api('state').then(data => {
+        state.volume = data.volume;
+        const wanted = steps;
+        steps = 0;
+        setVolume(state.volume + wanted);
+    }).catch(() => { steps = 0; toast('That did not work. Please try again.'); })
+        .then(() => { reading = false; });
 }
 
 // ---------------------------------------------------------------------------
 // Music
 // ---------------------------------------------------------------------------
 
+let libraryKey = '';
 function loadLibrary() {
-    return Promise.all([api('playlists').catch(() => []), api('albums/recent').catch(() => []), api('albumlist/').catch(() => [])])
-        .then(([lists, latest, all]) => {
-            playlists = lists.sort((a, b) => a.localeCompare(b));
-            recent = latest.slice(0, 12);
-            albums = all.sort((a, b) => String(a.title).localeCompare(String(b.title)));
-            showLibrary();
-        });
+    // One after the other: the album list makes the server look for new album data
+    return api('albumlist/').then(all => Promise.all([all, api('albums/recent'), api('playlists')])).then(([all, latest, lists]) => {
+        const key = JSON.stringify([all, latest.map(album => album.key), lists]);
+        if (key === libraryKey) return;     // Nothing new, so do not disturb the list
+        libraryKey = key;
+        playlists = lists.sort((a, b) => a.localeCompare(b));
+        recent = latest.slice(0, 12);
+        albums = all.sort((a, b) => String(a.title).localeCompare(String(b.title)));
+        showLibrary();
+    }).catch(quiet);        // Tried again by the timer below
 }
 
 const albumTiles = list => list.map(album => `<button data-album="${esc(album.key)}"><div class="square">${cover(album.thumbfile)}</div><b>${esc(album.title)}</b><small>${esc(album.artist)}</small></button>`).join('');
@@ -317,15 +353,17 @@ function showLibrary() {
             : '<div class="empty"><b>No music yet</b>Add playlists or export your albums from Plex. The README explains how.</div>';
     }
     $('library').innerHTML = html;
-    drawMore();
+    drawAlbums();
 }
 
 // Large libraries: draw the next part of a list when its end comes near
-function drawMore() {
+function drawAlbums() {
     const grid = $('all-albums');
     if (grid && grid.children.length < matching.length) {
         grid.insertAdjacentHTML('beforeend', albumTiles(matching.slice(grid.children.length, grid.children.length + PAGE_SIZE)));
     }
+}
+function drawSongs() {
     const list = $('queue-list');
     if (list && list.children.length < queue.length) {
         list.insertAdjacentHTML('beforeend', songRows(queue.slice(list.children.length, list.children.length + PAGE_SIZE)));
@@ -390,7 +428,7 @@ function loadQueue() {
         $('queue').innerHTML = songs.length
             ? `<div class="bar"><h2>${plural(songs.length, 'song')}${minutes ? ', ' + time : ''}</h2><button class="chip" id="clear">Clear</button></div><div id="queue-list"></div>`
             : '<div class="empty"><b>Nothing queued</b>Add an album or a playlist and it plays right away.</div><button class="chip" data-tab="music">Find music</button>';
-        do drawMore(); while ($('queue-list') && $('queue-list').children.length < Math.min(drawn, songs.length));
+        do drawSongs(); while ($('queue-list') && $('queue-list').children.length < Math.min(drawn, songs.length));
         $('queue').scrollTop = scroll;
     }).catch(quiet);
 }
@@ -412,7 +450,7 @@ function showRooms() {
     $('where').innerHTML = `${icon('speaker')}<span>${esc(lead ? lead.name : 'Rooms')}</span>${on.length > 1 ? `<i>+ ${on.length - 1}</i>` : ''}`;
     $('rooms-count').textContent = on.length || '';
     // Do not redraw under a finger
-    if (tab !== 'rooms' || Date.now() - touched < 1500) return;
+    if (tab !== 'rooms' || settling(roomTouched)) return;
     $('rooms').innerHTML = `<div class="bar"><h2>Where it plays</h2>${on.length < rooms.length ? '<button class="chip" id="everywhere">Everywhere</button>' : ''}</div>` +
         (rooms.length ? '' : '<div class="empty"><b>No speakers found</b>Check that they have power and WiFi.</div>') +
         rooms.map((room, i) => `<div class="room${room.state ? ' on' : ''}"><div class="room-head">${text(room.name, room.state ? 'On' : 'Off')}${room.state ? '' : `<button class="chip" data-move="${i}">${icon('here')}Move here</button>`}<button class="switch" role="switch" aria-checked="${!!room.state}" data-room="${i}" aria-label="Play in ${esc(room.name)}"></button></div>${room.state ? `<div class="volume"><input type="range" min="0" data-volume="${i}" aria-label="Volume in ${esc(room.name)}"><output></output></div>` : ''}</div>`).join('');
@@ -429,8 +467,14 @@ function regroup(work, message) {
 }
 
 function switchRoom(room) {
-    if (room.state && rooms.filter(other => other.state).length === 1) return toast('One room has to stay on.');
-    regroup(send((room.state ? 'speaker_unjoin/' : 'speaker_join/') + room.ip), room.state ? `${room.name} is off` : `${room.name} is on`);
+    const others = rooms.filter(other => other.state && other !== room);
+    if (room.state && !others.length) return toast('One room has to stay on.');
+    let work = send((room.state ? 'speaker_unjoin/' : 'speaker_join/') + room.ip);
+    if (room.state && room.coordinator && state.state !== 'PLAYING') {
+        // The server follows the others by itself only during playback
+        work = work.then(() => new Promise(done => setTimeout(done, 700))).then(() => send('setzone/' + others[0].ip));
+    }
+    regroup(work, room.state ? `${room.name} is off` : `${room.name} is on`);
 }
 
 // ---------------------------------------------------------------------------
@@ -459,8 +503,8 @@ const buttons = {
     prev: () => send('prev').then(() => { now.position = 0; showPosition(); }).catch(quiet),
     shuffle: () => { state.shuffle = !state.shuffle; showNow(); send('toggle/shuffle').catch(loadState); },
     repeat: () => { state.repeat = !state.repeat; showNow(); send('toggle/repeat').catch(loadState); },
-    quieter: () => setVolume(state.volume - VOLUME_STEP),
-    louder: () => setVolume(state.volume + VOLUME_STEP),
+    quieter: () => stepVolume(-VOLUME_STEP),
+    louder: () => stepVolume(VOLUME_STEP),
     where: () => { showTab('rooms'); $('rooms').scrollIntoView({block: 'nearest'}); },
     'open-more': openMore,
     'open-wall': () => { $('wall').hidden = false; showWall(); },
@@ -506,16 +550,18 @@ $('volume').addEventListener('input', event => setVolume(Number(event.target.val
 $('rooms').addEventListener('input', event => {
     const room = rooms[event.target.dataset.volume];
     if (!room) return;
-    touched = Date.now();
+    roomTouched = Date.now();
+    volumeTouched = 0;      // The main volume follows, so the known one is old
     room.volume = Number(event.target.value);
-    drawVolume(event.target, event.target.nextElementSibling, room.volume);
+    drawVolume(event.target, event.target.nextElementSibling, room.volume, true);
     sendVolume(`speaker_vol/${room.ip}/`, room.volume);
+    updateLater();
 });
 $('find').addEventListener('input', showLibrary);
 document.addEventListener('scroll', event => {
     // The panes scroll on tablets, the page itself on phones
     const box = event.target === document ? document.documentElement : event.target;
-    if (box.scrollHeight - box.scrollTop - box.clientHeight < 800) drawMore();
+    if (box.scrollHeight - box.scrollTop - box.clientHeight < 800) (tab === 'queue' ? drawSongs : drawAlbums)();
 }, true);
 
 // ---------------------------------------------------------------------------
@@ -528,7 +574,8 @@ function connect() {
     on('connected', () => { live = true; refresh(); });
     on('playback_state', data => { Object.assign(state, data); showNow(); });
     on('track_changed', data => {
-        now = {title: data.title || '', artist: data.artist || '', album: data.album || '', art: data.album_art || '',
+        if (!data.title) return loadNow();      // Only the file name is known, or nothing is left
+        now = {title: data.title, artist: data.artist || '', album: data.album || '', art: data.album_art || '',
                position: 0, duration: toSeconds(data.duration)};
         external = false;
         mismatches = 0;
@@ -536,7 +583,11 @@ function connect() {
         setTimeout(loadNow, 1500);      // Sonos knows the exact position by then
     });
     on('queue_changed', loadQueue);
-    on('volume_changed', data => { state.volume = data.volume; showVolume(); });
+    on('volume_changed', data => {
+        if (settling(volumeTouched)) return updateLater();     // Echo of our own change
+        state.volume = data.volume;
+        showVolume();
+    });
     events.onerror = () => {
         live = false;
         if (events.readyState === 2) setTimeout(connect, 5000);     // Closed for good; otherwise it reconnects itself
@@ -568,6 +619,7 @@ setInterval(() => {
     if (ticks % (live ? 30 : 6) === 0) { loadState(); loadQueue(); }
     if (ticks % (tab === 'rooms' ? 10 : 60) === 0) loadRooms();
     if (ticks % 60 === 0) checkVersion();
+    if (ticks % (albums ? LIBRARY_AGE : 5) === 0) loadLibrary();
 }, 1000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 

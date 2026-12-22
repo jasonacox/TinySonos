@@ -3,6 +3,8 @@ Tests for the web page: what the server delivers, and that the page fits the ser
 """
 
 import http.client
+import json
+import os
 import re
 import shutil
 import subprocess
@@ -52,7 +54,17 @@ def test_album_cover(fetch, media):  # noqa: F811
     (media / 'album-art' / '7.png').write_bytes(b'cover')
     headers, body = fetch('/album-art/7.png')
     assert (headers['Content-type'], body) == ('image/png', b'cover')
-    assert fetch('/album-art/8.png')[1] == b''
+    assert headers['Cache-Control'].startswith('max-age')
+    headers, body = fetch('/album-art/8.png')
+    assert (headers['Cache-Control'], body) == ('no-store', b'')
+
+
+def test_new_album_data_is_noticed(fetch, media):  # noqa: F811
+    data = json.loads((media / 'db.json').read_text())
+    data['1']['title'] = 'Changed'
+    (media / 'db.json').write_text(json.dumps(data))
+    os.utime(media / 'db.json', (2e9, 2e9))
+    assert json.loads(fetch('/albumlist/')[1])[0]['title'] == 'Changed'
 
 
 def test_page_only_uses_existing_endpoints():

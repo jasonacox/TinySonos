@@ -467,7 +467,7 @@ class apihandler(BaseHTTPRequestHandler):
                 fcontent = b''
             self.send_header('Content-type', 'image/png')
             self.send_header('Content-Length', str(len(fcontent)))
-            self.send_header('Cache-Control', 'max-age=86400')
+            self.send_header('Cache-Control', 'max-age=86400' if fcontent else 'no-store')
             self.end_headers()
             self.wfile.write(fcontent)
             return
@@ -776,6 +776,7 @@ class apihandler(BaseHTTPRequestHandler):
         # TODO
         # elif self.path == '/select/albums':
         elif self.path.startswith("/albumlist/"):
+            load_db()  # Pages stay open for days: notice new album data
             album_sel = self.path.split('/albumlist/')[1]
             albums = []
             for item in db_albums:
