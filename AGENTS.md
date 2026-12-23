@@ -650,7 +650,7 @@ Give the reviewer this prompt, plus one or two questions about the riskiest part
 
 > Review TinySonos #N at commit SHA against AGENTS.md. Assume it has at least one serious bug and try to prove it. Don't summarize or praise it. Answer each question that applies with a failing test, a command and its output, or "tried X, could not break it":
 >
-> 1. **Playback**: can music stop, skip, repeat or leave a gap when a speaker drops out, rejoins or reports a stale state?
+> 1. **Playback**: can music stop, skip, repeat, leave a gap or go silent without the page showing it, when a speaker drops out, rejoins, is muted or reports a stale state?
 > 2. **Threads**: does anything change the queue or player state outside the command queue?
 > 3. **Compatibility**: does any existing endpoint, SSE event or setting change?
 > 4. **Input**: what happens with missing media, odd file names, and a request from another device on the network?
