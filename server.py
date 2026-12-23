@@ -28,6 +28,7 @@ Credits:
 import threading
 import time
 import logging
+import io
 import json
 import requests
 import resource
@@ -43,9 +44,10 @@ from queue import Empty
 from soco.events import event_listener
 import soco # type: ignore
 
+from src.library import MusicFolder, URL_PREFIX
 from src.search import SongIndex
 
-BUILD = "0.4.0"  # Queue editing
+BUILD = "0.5.0"  # Reads the music folder, no Plex needed
 
 # Defaults
 APIPORT = 8001
@@ -59,10 +61,29 @@ DROPPREFIX = ["/media"]      # Optional - Omit media filename prefix(es)
 M3UPATH = os.getenv("M3UPATH", MEDIAPATH) 
 MEDIAPATH = os.getenv("MEDIAPATH", MEDIAPATH)
 MEDIAHOST = os.getenv("MEDIAHOST", None)
+# Where the albums come from: "folder" reads the music files, "plex" uses a Plex
+# export, "auto" uses a Plex export if there is one
+LIBRARY = os.getenv("LIBRARY", "auto").lower()
 # Parse DROPPREFIX as comma-separated list
 dropprefix_env = os.getenv("DROPPREFIX", ",".join(DROPPREFIX))
 DROPPREFIX = [prefix.strip() for prefix in dropprefix_env.split(",") if prefix.strip()]
 DEBUGMODE = os.getenv("DEBUGMODE", str(DEBUGMODE)).lower() in ("true", "1", "yes")
+
+DATAPATH = os.getenv("DATAPATH")
+
+def find_datapath():
+    """Return a folder for what TinySonos has to remember, created if needed, or None"""
+    wanted = DATAPATH
+    for path in [wanted] if wanted else ["/data", os.path.expanduser("~/.tinysonos")]:
+        try:
+            if path != "/data" or wanted:   # The container has it
+                os.makedirs(path, exist_ok=True)
+            if os.access(path, os.W_OK):
+                return path
+        except OSError:
+            pass
+    log.warning("No folder to write to, set DATAPATH. Until then, every start reads the whole music folder.")
+    return None
 
 # Static Assets
 web_root = os.path.join(os.path.dirname(__file__), "web")
@@ -81,6 +102,12 @@ CTMAP = {
             '.json': 'application/json',
             '.xml': 'application/xml',
             '.mp3': 'audio/mpeg', 
+            '.aac': 'audio/aac',
+            '.flac': 'audio/flac',
+            '.wav': 'audio/wav',
+            '.aif': 'audio/aiff',
+            '.aiff': 'audio/aiff',
+            '.wma': 'audio/x-ms-wma',
             '.m4a': 'audio/mp4', 
             '.mp4': 'audio/mp4',
             '.ogg': 'audio/ogg',
@@ -125,6 +152,7 @@ db_songs = {}
 db_songkey = {}
 db_filetime = 0     # Times of the loaded files, 0 to load them again
 db_lock = threading.Lock()
+plex_found = False
 song_index = SongIndex({})
 
 # Global Variables
@@ -235,12 +263,60 @@ def detect_ip_address():
     s.close()
     return ip_address
 
+def use_plex_export():
+    """
+    Tell where the music database comes from: True for the files of a Plex
+    export, False for the music folder itself.
+    """
+    global plex_found
+    if LIBRARY in ("plex", "folder"):
+        return LIBRARY == "plex"
+    # Once found, it stays the source: a network drive that is away for a
+    # moment is no reason to read the whole folder
+    plex_found = plex_found or os.path.isfile("%s/db.json" % MEDIAPATH)
+    return plex_found
+
+def set_library(new_db, added, albums, artists, songs, songkey):
+    """ Use a new music database everywhere """
+    global db, db_added, db_albums, db_artists, db_songs, db_songkey, song_index
+    index = SongIndex(new_db)
+    db, db_added, db_albums, db_artists, db_songs, db_songkey = new_db, added, albums, artists, songs, songkey
+    song_index = index
+    # These replace the previous dicts, so hand them to the controller as well
+    controller.db = db
+    controller.db_songkey = db_songkey
+    log.info("DB Loaded: %d albums, %d songs, %d artists" % (len(db_albums), len(db_songs), len(db_artists)))
+
+def library_from_folder(library):
+    """ The music folder has a new library """
+    if not use_plex_export():
+        with db_lock:
+            set_library(*library)
+        sse_broadcast('library_changed', {})
+
+def library_status():
+    """ What the library is made from, and how far reading it is """
+    if use_plex_export():
+        return {'source': 'plex', 'scanning': False, 'done': 0, 'total': 0, 'error': '',
+                'songs': len(db_songkey), 'albums': len(db)}
+    return music_folder.status()
+
+def folder_status_changed(status):
+    """ Reading the music folder goes on """
+    if not use_plex_export():
+        sse_broadcast('library_status', status)
+
+music_folder = MusicFolder(MEDIAPATH, find_datapath, library_from_folder, folder_status_changed)
+
 def load_db():
     """
-    Load the music database if one of its files changed. An export writes them
-    one after the other, so all of them are compared.
+    Make sure that the music database is loaded and current. A Plex export
+    writes its files one after the other, so all of them are compared.
     """
-    global db, db_added, db_albums, db_artists, db_songs, db_songkey, db_filetime, song_index
+    global db_filetime
+    if not use_plex_export():
+        music_folder.start()  # Looks for changes by itself
+        return
     names = ("db", "db.added", "db.albums", "db.artists", "db.songs", "db.songkey")
     with db_lock:  # Several pages can ask at the same time
         try:
@@ -252,22 +328,24 @@ def load_db():
             for name in names:
                 with open("%s/%s.json" % (MEDIAPATH, name)) as f:
                     loaded.append(json.load(f))
-            index = SongIndex(loaded[0])
+            set_library(*loaded)
         except OSError:
             log.info("Error loading song metabase data.")
             return  # Try again next time
         except Exception as e:
             # Not complete, e.g. while an export is writing it. Keep the old one until it changes.
             log.warning(f"Song metabase is not valid: {e}")
-            db_filetime = filetime
-            return
-        db, db_added, db_albums, db_artists, db_songs, db_songkey = loaded
-        song_index = index
         db_filetime = filetime
-        # Loading replaces these dicts, so hand the new ones to the controller
-        controller.db = db
-        controller.db_songkey = db_songkey
-        log.info("DB Loaded: %d albums, %d songs, %d artists" % (len(db_albums), len(db_songs), len(db_artists)))
+
+def album_cover(key):
+    """ Returns (image, content type) of an album, or None """
+    if use_plex_export():
+        try:
+            with open("%s/album-art/%s.png" % (MEDIAPATH, key), 'rb') as f:
+                return f.read(), 'image/png'
+        except OSError:
+            return None
+    return music_folder.cover(key)
 
 # Determine my Hostname
 if MEDIAHOST is None:
@@ -363,6 +441,15 @@ class mediahandler(RangeRequestHandler):
     def send_head(self):
         # GET and HEAD: the controller needs to know which files Sonos asks for
         controller.note_media_request(self.requested_path)
+        wanted = re.match(r'/album-art/(\d+)\.png$', self.path)
+        cover = album_cover(wanted.group(1)) if wanted and not use_plex_export() else None
+        if cover:
+            self.range = None
+            self.send_response(200)
+            self.send_header('Content-Type', cover[1])
+            self.send_header('Content-Length', str(len(cover[0])))
+            self.end_headers()
+            return io.BytesIO(cover[0])
         return super().send_head()
 
     def do_HEAD(self):
@@ -381,6 +468,10 @@ class mediahandler(RangeRequestHandler):
             log.debug("Exception ignored: {}".format(e))
 
     def drop_prefix(self):
+        if self.path.startswith(URL_PREFIX):
+            # From the library of the music folder: exactly this file
+            self.path = self.path[len(URL_PREFIX) - 1:]
+            return
         # Remove any matching prefix from DROPPREFIX array
         original_path = self.path
         for prefix in DROPPREFIX:
@@ -469,15 +560,12 @@ class apihandler(BaseHTTPRequestHandler):
                 log.info(f"SSE: Client removed, remaining clients: {len(sse_clients)}")
             return
             
-        if re.match(r'/album-art/\d+\.png$', self.path):
+        cover = re.match(r'/album-art/(\d+)\.png$', self.path)
+        if cover:
             # Album covers, also from the media server. The web page reads their
             # colors, which browsers only allow for images from its own server.
-            try:
-                with open(MEDIAPATH + self.path, 'rb') as f:
-                    fcontent = f.read()
-            except OSError:
-                fcontent = b''
-            self.send_header('Content-type', 'image/png')
+            fcontent, ftype = album_cover(cover.group(1)) or (b'', 'image/png')
+            self.send_header('Content-type', ftype)
             self.send_header('Content-Length', str(len(fcontent)))
             self.send_header('Cache-Control', 'max-age=86400' if fcontent else 'no-store')
             self.end_headers()
@@ -764,7 +852,7 @@ class apihandler(BaseHTTPRequestHandler):
                 song['path'] = "http://%s:%d%s" % (MEDIAHOST,
                     MEDIAPORT, requests.utils.quote(item['path']))
                 album_art = None
-                if item['akey'] and os.path.isfile("%s/album-art/%s.png" % (MEDIAPATH, item['akey'])):
+                if item['akey'] and controller.has_cover(item['akey']):
                     album_art = "http://%s:%d/album-art/%s.png" % (MEDIAHOST,
                         MEDIAPORT, item['akey'])
                 song['album_art'] = album_art
@@ -795,7 +883,7 @@ class apihandler(BaseHTTPRequestHandler):
                 album_art = None
                 song['akey'] = db_songkey[key][0]
                 song['skey'] = key
-                if song['akey'] and os.path.isfile("%s/album-art/%s.png" % (MEDIAPATH, song['akey'])):
+                if song['akey'] and controller.has_cover(song['akey']):
                     album_art = "http://%s:%d/album-art/%s.png" % (MEDIAHOST,
                         MEDIAPORT, song['akey'])
                 song['album_art'] = album_art
@@ -882,9 +970,12 @@ class apihandler(BaseHTTPRequestHandler):
                 message = json.dumps(None)   
         elif self.path == "/db":
             message = json.dumps(db)  
+        elif self.path == "/library":
+            message = json.dumps(library_status())
         elif self.path == "/loaddb":
             db_filetime = 0
             load_db()
+            music_folder.rescan()  # In its own time; the event library_changed tells when it is done
             message = json.dumps({"Response": "DB Loaded: %d albums, %d songs, %d artists" % (len(db_albums), len(db_songs), len(db_artists))})
         else:
             # First check to see of song metabase has changed and load

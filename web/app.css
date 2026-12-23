@@ -111,6 +111,7 @@ input[type=range]::-moz-range-thumb { width: 30px; height: 30px; border: 0; bord
 .row .open .text { margin-left: 12px; }
 .row .open .text:first-child { margin-left: 0; }
 .row .text b, .row .text small { overflow: hidden; text-overflow: ellipsis; }
+#library-status { margin: 16px 2px 0; color: var(--muted); }
 #library.waiting { pointer-events: none; }
 #library.waiting #found-songs { opacity: .45; }
 .pane .chip.wide { width: 100%; justify-content: center; margin-top: 14px; }

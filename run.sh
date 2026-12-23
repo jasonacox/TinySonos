@@ -63,6 +63,7 @@ docker run \
   -e MEDIAPATH="$MEDIA_PATH" \
   -e DROPPREFIX="$DROP_PREFIX" \
   -v "$MUSIC_DIR":"$MEDIA_PATH":ro \
+  -v tinysonos:/data \
   --name tinysonos \
   --user ${UID} \
   --restart unless-stopped \

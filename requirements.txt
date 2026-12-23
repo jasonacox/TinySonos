@@ -1,6 +1,7 @@
 soco
 rangehttpserver
 requests
+tinytag>=2.0
 
 # Testing dependencies
 pytest>=7.4.0

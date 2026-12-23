@@ -191,7 +191,8 @@ flowchart TD
 | | [GET /sonos](#get-sonos) | Get active Sonos speaker information |
 | | [GET /rescan](#get-rescan) | Look for Sonos speakers again |
 | **Database Operations** | [GET /db](#get-db) | Get entire music database (for debugging) |
-| | [GET /loaddb](#get-loaddb) | Reload database from disk |
+| | [GET /library](#get-library) | Source and state of the music library |
+| | [GET /loaddb](#get-loaddb) | Load the Plex export again, or look for new music |
 
 ---
 
@@ -862,8 +863,30 @@ Get entire music database (for debugging).
 
 **Warning:** Large response, use for debugging only.
 
+#### GET /library
+Tell where the music database comes from and how far reading it is.
+
+**Response:**
+```json
+{
+    "source": "folder",
+    "scanning": true,
+    "done": 1200,
+    "total": 5000,
+    "error": "",
+    "songs": 1150,
+    "albums": 96
+}
+```
+
+- `source` - `folder` for the music files, or `plex` for a Plex export
+- `done`, `total` - Songs read, while `scanning`
+- `error` - Not empty if the music folder is not available
+
+The event `library_status` has the same content, and `library_changed` tells that there is new music.
+
 #### GET /loaddb
-Reload database from disk.
+Load a Plex export again, or look for changes in the music folder. The latter goes on after the response.
 
 **Response:**
 ```json
@@ -891,7 +914,7 @@ DROPPREFIX="/media,/mnt,/Volumes" python server.py
 ## Configuration Files
 
 ### db.json
-Music library metadata, in the `MEDIAPATH` folder. Created by [PlexExportSongs.py](tools/README.md), together with the index files `db.added.json`, `db.albums.json`, `db.artists.json` and `db.songs.json`.
+Music library metadata of a Plex export, in the `MEDIAPATH` folder. Not needed if TinySonos reads the music files itself. Created by [PlexExportSongs.py](tools/README.md), together with the index files `db.added.json`, `db.albums.json`, `db.artists.json` and `db.songs.json`.
 
 **Structure:**
 ```json

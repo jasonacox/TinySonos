@@ -1101,6 +1101,13 @@ class PlaybackController:
     # HELPER METHODS
     # ========================================================================
     
+    def has_cover(self, album_key) -> bool:
+        """True if there is a cover for this album on the media server."""
+        album = self.db.get(str(album_key)) or {}
+        # The library of the music folder says so itself; an export has image files
+        return (str(album.get('thumbfile') or '').startswith('/album-art/')
+                or os.path.isfile(f"{self.mediapath}/album-art/{album_key}.png"))
+
     def _load_album_songs(self, album_id: str) -> List[Dict]:
         """
         Load all songs from an album.
@@ -1128,7 +1135,7 @@ class PlaybackController:
             }
             
             # Add album art if available
-            if akey and os.path.isfile(f"{self.mediapath}/album-art/{akey}.png"):
+            if akey and self.has_cover(akey):
                 song['album_art'] = f"http://{self.mediahost}:{self.mediaport}/album-art/{akey}.png"
             else:
                 song['album_art'] = None
@@ -1179,7 +1186,7 @@ class PlaybackController:
         }
         
         akey = song['akey']
-        if akey and os.path.isfile(f"{self.mediapath}/album-art/{akey}.png"):
+        if akey and self.has_cover(akey):
             song['album_art'] = f"http://{self.mediahost}:{self.mediaport}/album-art/{akey}.png"
         else:
             song['album_art'] = None
