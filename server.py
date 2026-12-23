@@ -289,10 +289,11 @@ def set_library(new_db, added, albums, artists, songs, songkey):
 
 def library_from_folder(library):
     """ The music folder has a new library """
-    if not use_plex_export():
-        with db_lock:
-            set_library(*library)
-        sse_broadcast('library_changed', {})
+    with db_lock:  # An export can appear at this moment
+        if use_plex_export():
+            return
+        set_library(*library)
+    sse_broadcast('library_changed', {})
 
 def library_status():
     """ What the library is made from, and how far reading it is """
@@ -470,8 +471,10 @@ class mediahandler(RangeRequestHandler):
     def drop_prefix(self):
         if self.path.startswith(URL_PREFIX):
             # From the library of the music folder: exactly this file
-            self.path = self.path[len(URL_PREFIX) - 1:]
-            return
+            path = self.path[len(URL_PREFIX) - 1:]
+            if os.path.exists(self.translate_path(path)):
+                self.path = path
+                return
         # Remove any matching prefix from DROPPREFIX array
         original_path = self.path
         for prefix in DROPPREFIX:
@@ -942,7 +945,7 @@ class apihandler(BaseHTTPRequestHandler):
                 if count > 50:
                     break
                 album_id = db_added[a]
-                album = db[str(album_id)]
+                album = dict(db[str(album_id)])
                 album["key"] = album_id
                 album["songs"] = len(album["tracks"])
                 albums.append(album)
@@ -953,7 +956,7 @@ class apihandler(BaseHTTPRequestHandler):
             count = 0
             for a in db_albums:
                 for album_id in db_albums[a]:
-                    album = db[str(album_id)]
+                    album = dict(db[str(album_id)])
                     album["key"] = album_id
                     album["songs"] = len(album["tracks"])
                     albums.append(album)

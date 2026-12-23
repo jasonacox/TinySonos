@@ -57,7 +57,7 @@ If you prefer the previous page, open the menu at the top and choose **Classic p
 TinySonos reads the music folder when it starts and looks for changes every 30 minutes. To see new music at once, open the menu at the top and choose **Look for new music**.
 
 - **Files:** MP3, M4A, AAC, FLAC, OGG, WAV, AIFF and WMA. Which ones play depends on your Sonos speakers.
-- **Albums:** songs with the same album and album artist belong together. Songs without tags are grouped by folder. Folders like `CD 1` and `Disc 2` become one album.
+- **Albums:** songs with the same album and album artist belong together. Without an album artist, or without tags, they are grouped by folder. Folders like `CD 1` and `Disc 2 - Live` become one album. Two folders that both have a track 1 stay two albums, even if they have the same name.
 - **Covers:** an image called `cover`, `folder`, `front` or `album` in the folder of the album, or the cover inside of the files.
 - **Large collections:** the first time can take a while. The page shows how far it is, and music appears as it is found. What was read is kept in the `tinysonos` volume, so the next start is quick.
 

@@ -8,8 +8,10 @@ import json
 import logging
 import os
 import re
+import stat
 import threading
 import time
+import unicodedata
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
@@ -24,11 +26,12 @@ URL_PREFIX = '/_music/'
 
 MUSIC = ('.mp3', '.m4a', '.aac', '.flac', '.ogg', '.oga', '.wav', '.aif', '.aiff', '.wma')
 COVER_NAME = re.compile(r'(cover|folder|front|album|albumart)\.(jpe?g|png)$', re.I)
-DISC_FOLDER = re.compile(r'(?:cd|disc|disk)[\s._-]*(\d{1,2})$', re.I)
+DISC_FOLDER = re.compile(r'(?:cd|disc|disk)[\s._-]*(\d{1,2})(?:[\s._-].*)?$', re.I)   # "CD 2" or "Disc1 - Live"
 TRACK_NUMBER = re.compile(r'(\d{1,3})(?:[\s._-]+)(?=\S)')
 # Folders that storage devices use for themselves
 NOT_MUSIC = {'@eadir', '#recycle', '#snapshot', '@recycle', '@recently-snapshot', '$recycle.bin',
              'system volume information', 'lost+found'}
+MAX_COVER = 20_000_000     # Bytes. A larger image is not a cover, and would slow down small computers.
 IMAGE_TYPES = ((b'\xff\xd8\xff', 'image/jpeg'), (b'\x89PNG', 'image/png'), (b'GIF8', 'image/gif'))
 
 
@@ -42,7 +45,10 @@ class Song(NamedTuple):
     disc: int
     length: int
     cover: bool     # Has a cover inside
-    readable: bool
+
+
+# Time of change of the content and of the file entry (some tag editors keep the first one), and size
+State = Tuple[float, float, int]
 
 
 class Library(NamedTuple):
@@ -60,9 +66,11 @@ def read_song(path: str) -> Song:
     name = os.path.splitext(os.path.basename(path))[0]
     number = TRACK_NUMBER.match(name)
     title, track = (name[number.end():], int(number.group(1))) if number else (name, 0)
+    title = unicodedata.normalize('NFC', title)
 
     def text(value) -> str:
-        return ' '.join(str(value or '').replace('\0', ' ').split())
+        # Accents can be written in two ways that look the same
+        return unicodedata.normalize('NFC', ' '.join(str(value or '').replace('\0', ' ').split()))
 
     try:
         tag = TinyTag.get(path, image=True)
@@ -71,11 +79,9 @@ def read_song(path: str) -> Song:
     except Exception as e:
         # Not known to the tag reader (such as .aac) or damaged. Sonos decides whether it plays.
         log.debug(f"No tags in {path}: {e}")
-        return Song(title, '', '', '', track, 0, 0, False, os.path.getsize(path) > 0)
+        return Song(title, '', '', '', track, 0, 0, False)
     return Song(text(tag.title) or title, text(tag.artist), text(tag.albumartist), text(tag.album),
-                tag.track or track, tag.disc or 0, int(tag.duration or 0),
-                tag.images.any is not None,
-                bool(tag.duration) or path.lower().endswith('.aac'))   # These have no length
+                tag.track or track, tag.disc or 0, int(tag.duration or 0), tag.images.any is not None)
 
 
 def _key(*parts: str) -> str:
@@ -88,59 +94,116 @@ def _without_disc(folder: str) -> str:
     return os.path.dirname(folder) if DISC_FOLDER.match(os.path.basename(folder)) else folder
 
 
-def build_library(files: Dict[str, Tuple[float, int, Song]], images: Dict[str, str]) -> Tuple[Library, Dict]:
+def _place(path: str, song: Song) -> Tuple[int, int]:
+    """Number of the disc and of the track on it, 0 if not known."""
+    folder = DISC_FOLDER.match(os.path.basename(os.path.dirname(path)))
+    return song.disc or (int(folder.group(1)) if folder else 1), song.track
+
+
+def _overlap(first: List, second: List) -> bool:
+    """True if both have a song for the same place, which one album does not have."""
+    places = {_place(path, song) for path, song in first if song.track}
+    return any(_place(path, song) in places for path, song in second if song.track)
+
+
+def group_albums(songs: Dict[str, Song]) -> Dict[Tuple, List[Tuple[str, Song]]]:
     """
-    Group songs to albums.
+    Find out which songs belong together.
+
+    - Same album and album artist: one album, also in several folders. But if
+      two folders both have a track 1, they are different albums with the same
+      name, or two copies.
+    - No album artist: one album per folder. Its songs can have different
+      artists, unless the track numbers show that these are several albums.
+    - No album: one album per folder.
+    """
+    def folder_of(path):
+        return unicodedata.normalize('NFC', _without_disc(os.path.dirname(path)))
+
+    # Often only some songs of an album have the album artist
+    album_artists = defaultdict(set)
+    for path, song in songs.items():
+        if song.album and song.albumartist:
+            album_artists[folder_of(path), song.album.casefold()].add(song.albumartist.casefold())
+
+    named, albums = defaultdict(lambda: defaultdict(list)), defaultdict(list)
+    for path in sorted(songs):
+        song, folder = songs[path], folder_of(path)
+        title = song.album.casefold()
+        known = album_artists[folder, title]
+        artist = song.albumartist.casefold() or (next(iter(known)) if len(known) == 1 else '')
+        if title and artist:
+            named[title, artist][folder].append((path, song))
+        else:
+            albums[('folder', title, folder) if title else ('untagged', folder)].append((path, song))
+
+    for album_id, folders in named.items():
+        parts = []      # Folders that fit together
+        for folder, members in folders.items():
+            part = next((part for part in parts if not _overlap(part[1], members)), None)
+            if part:
+                part[1].extend(members)
+            else:
+                parts.append((folder, list(members)))
+        for number, (folder, members) in enumerate(parts):
+            # The first one keeps its key when another one appears
+            albums[('artist', *album_id) + ((folder,) if number else ())] = members
+
+    for album_id in [album_id for album_id in albums if album_id[0] == 'folder']:
+        artists = defaultdict(list)
+        for path, song in albums[album_id]:
+            artists[song.artist.casefold()].append((path, song))
+        several = list(artists.values())
+        if len(several) > 1 and all(len(members) > 1 for members in several) and any(
+                _overlap(several[0], members) for members in several[1:]):
+            del albums[album_id]
+            for artist, members in artists.items():
+                albums[(*album_id, artist)] = members
+    return albums
+
+
+def build_library(files: Dict[str, Tuple[State, Song]], images: Dict[str, str]) -> Tuple[Library, Dict]:
+    """
+    Make the music database.
 
     Args:
-        files: (time of change, size, song) by path relative to the music folder
+        files: State and song by path relative to the music folder
         images: Path of the cover image by folder
 
     Returns:
-        The library, and where to find the cover of each album: (path, is inside of a song)
+        The library, and where to find the cover of each album: (image file, song with a cover inside)
     """
-    groups = defaultdict(list)
-    for path, (changed, _, song) in files.items():
-        if not song.readable:
-            continue
-        folder = _without_disc(os.path.dirname(path))
-        if song.album and song.albumartist:
-            album_id = ('artist', song.album.casefold(), song.albumartist.casefold())
-        elif song.album:
-            album_id = ('folder', song.album.casefold(), folder)    # Can have a different artist per song
-        else:
-            album_id = ('untagged', folder)
-        groups[album_id].append((path, changed, song))
-
     library, covers, added = Library({}, {}, {}, {}, {}, {}), {}, []
-    for album_id, members in groups.items():
+    songs = {path: song for path, (state, song) in files.items() if state[2]}      # Not the empty files
+    for album_id, members in group_albums(songs).items():
         def position(member):
-            path, _, song = member
-            disc = song.disc or int((DISC_FOLDER.match(os.path.basename(os.path.dirname(path))) or [0, 0])[1])
-            return disc or 1, song.track or 9999, path.casefold(), path
+            path, song = member
+            disc, track = _place(path, song)
+            return disc, track or 9999, path.casefold(), path
         members.sort(key=position)
-        first_path, _, first = members[0]
+        first_path, first = members[0]
         folder = _without_disc(os.path.dirname(first_path))
-        artists = {song.artist.casefold(): song.artist for *_, song in members if song.artist}
-        artist = first.albumartist or (
+        artists = {song.artist.casefold(): song.artist for _, song in members if song.artist}
+        parent = unicodedata.normalize('NFC', os.path.basename(os.path.dirname(folder)))
+        artist = next((song.albumartist for _, song in members if song.albumartist), '') or (
             next(iter(artists.values())) if len(artists) == 1 else
-            'Various Artists' if artists else os.path.basename(os.path.dirname(folder)) or 'Unknown Artist')
-        title = first.album or os.path.basename(folder) or 'Other Songs'
+            'Various Artists' if artists else parent or 'Unknown Artist')
+        title = first.album or unicodedata.normalize('NFC', os.path.basename(folder)) or 'Other Songs'
 
         key = _key(*album_id)
         image = next((images[place] for place in (os.path.dirname(first_path), folder) if place in images), None)
-        inside = next((path for path, _, song in members if song.cover), None)
+        inside = next((path for path, song in members if song.cover), None)
         if image or inside:
-            covers[key] = (image or inside, not image)
+            covers[key] = (image, inside)
         tracks = {}
-        for number, (path, _, song) in enumerate(members, 1):
+        for number, (path, song) in enumerate(members, 1):
             song_key = _key(path)
             tracks[str(number)] = {'song': song.title, 'artist': song.artist or artist, 'length': song.length,
                                    'key': song_key, 'path': [URL_PREFIX + path]}
             library.songkey[song_key] = [key]
             library.songs.setdefault(song.title, []).append(key)
             library.artists.setdefault(song.artist or artist, []).append(key)
-        newest = max(changed for _, changed, _ in members)
+        newest = max(files[path][0][0] for path, _ in members)
         library.db[key] = {'title': title, 'artist': artist, 'added': newest, 'tracks': tracks,
                            'thumbfile': f'/album-art/{key}.png' if key in covers else None}
         library.albums.setdefault(title, []).append(key)
@@ -176,9 +239,9 @@ class MusicFolder:
         self.cache_file: Optional[str] = None
         self.on_library = on_library
         self.on_status = on_status
-        self.files: Dict[str, Tuple[float, int, Song]] = {}
+        self.files: Dict[str, Tuple[State, Song]] = {}
         self.images: Dict[str, str] = {}
-        self.covers: Dict[str, Tuple[str, bool]] = {}
+        self.covers: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
         self.published = None
         self._images_changed = False
         self.counts = {'songs': 0, 'albums': 0}
@@ -206,21 +269,25 @@ class MusicFolder:
 
     def cover(self, key: str) -> Optional[Tuple[bytes, str]]:
         """Returns (image, content type) of an album, or None."""
-        path, inside = self.covers.get(key, (None, False))
-        if not path:
-            return None
-        path = os.path.join(self.root, path)
-        try:
-            if inside:
-                image = TinyTag.get(path, tags=True, duration=False, image=True).images.any
-                data = image.data if image else b''
-            else:
-                with open(path, 'rb') as f:
-                    data = f.read()
-        except Exception as e:
-            log.debug(f"No cover in {path}: {e}")
-            return None
-        return next(((data, kind) for start, kind in IMAGE_TYPES if data.startswith(start)), None)
+        image, inside = self.covers.get(key, (None, None))
+        for path, is_image in ((image, True), (inside, False)):
+            if not path:
+                continue
+            path = os.path.join(self.root, path)
+            try:
+                if is_image:
+                    with open(path, 'rb') as f:
+                        data = f.read(MAX_COVER + 1)
+                else:
+                    found = TinyTag.get(path, tags=True, duration=False, image=True).images.any
+                    data = found.data if found else b''
+            except Exception as e:
+                log.debug(f"No cover in {path}: {e}")
+                continue
+            kind = next((kind for start, kind in IMAGE_TYPES if data.startswith(start)), None)
+            if kind and len(data) <= MAX_COVER:
+                return data, kind
+        return None
 
     def _run(self):
         self._load_cache()
@@ -242,7 +309,7 @@ class MusicFolder:
                 return
             known = self.files
             files = {path: known[path] for path, state in found.items()
-                     if path in known and known[path][:2] == state}
+                     if path in known and known[path][0] == state}
             new = [path for path in found if path not in files]
             self.done, self.total = len(files), len(found)
             if new:
@@ -256,28 +323,16 @@ class MusicFolder:
             self.scanning = False
             self._report()
 
-    def _find(self) -> Optional[Dict[str, Tuple[float, int]]]:
+    def _find(self) -> Optional[Dict[str, State]]:
         """
         Find the music files.
 
         Returns:
-            (time of change, size) by path, or None if the folder is not available
+            State by path, or None if the folder is not available
         """
         found, images, failed, visited = {}, {}, [], set()
-        try:
-            empty = not os.listdir(self.root)
-        except OSError as e:
-            self.error = 'The music folder is not available'
-            log.warning(f"{self.error}: {e}")
-            return None
-        if empty and self.files:
-            # An unmounted share looks like this. Keep the library until it is back.
-            self.error = 'The music folder is empty'
-            log.warning(f"{self.error}: {self.root}")
-            return None
-
         for folder, folders, names in os.walk(self.root, followlinks=True,
-                                              onerror=lambda e: failed.append(os.path.relpath(e.filename, self.root))):
+                                              onerror=lambda e: failed.append((os.path.relpath(e.filename, self.root), e))):
             real = os.path.realpath(folder)
             if real in visited:     # A link to a folder that was here already
                 folders.clear()
@@ -296,16 +351,26 @@ class MusicFolder:
                     try:
                         path.encode('utf-8')    # Otherwise the name cannot be part of a web address
                         info = os.stat(os.path.join(folder, name))
-                        found[path] = (info.st_mtime, info.st_size)
+                        if stat.S_ISREG(info.st_mode):
+                            found[path] = (info.st_mtime, info.st_ctime, info.st_size)
                     except UnicodeEncodeError:
                         log.warning(f"Skipping a file whose name is not valid: {path!r}")
+                    except FileNotFoundError:
+                        pass    # Just deleted, or a link to nothing
                     except OSError as e:
-                        log.debug(f"Skipping {path!r}: {e}")
-        for place in failed:
-            log.warning(f"Music folder: cannot read {place!r}, keeping what is known about it")
-            for path, entry in self.files.items():
-                if path.startswith(place + os.sep):
-                    found.setdefault(path, entry[:2])
+                        failed.append((path, e))
+
+        whole = next((e for place, e in failed if place == '.'), None)
+        if whole or (self.files and not found and not failed):
+            # An unmounted share is missing or empty. Keep the library until it is back.
+            self.error = 'The music folder is not available' if whole else 'There is no music in the music folder'
+            log.warning(f"{self.error}: {whole or self.root}")
+            return None
+        for place, e in failed:
+            log.warning(f"Music folder: cannot read {place!r}, keeping what is known about it: {e}")
+            for path, (state, _) in self.files.items():
+                if path == place or path.startswith(place + os.sep):
+                    found.setdefault(path, state)
             images = {**{folder: path for folder, path in self.images.items()
                          if folder == place or folder.startswith(place + os.sep)}, **images}
         self._images_changed = images != self.images
@@ -319,15 +384,18 @@ class MusicFolder:
             try:
                 return path, read_song(os.path.join(self.root, path))
             except OSError as e:
-                log.debug(f"Cannot read {path!r}: {e}")
-                return path, None   # Try again next time
+                # Keep what is known, and try again next time
+                log.warning(f"Cannot read {path!r}: {e}")
+                return path, None
 
         published = reported = time.monotonic()
         with ThreadPoolExecutor(max_workers=4) as pool:
             for path, song in pool.map(read, paths):
                 self.done += 1
                 if song:
-                    files[path] = (*found[path], song)
+                    files[path] = (found[path], song)
+                elif path in self.files:
+                    files[path] = self.files[path]
                 now = time.monotonic()
                 if now - reported > 1:
                     reported = now
@@ -357,7 +425,7 @@ class MusicFolder:
             with open(self.cache_file, encoding='utf-8') as f:
                 data = json.load(f)
             if data['version'] == self.CACHE_VERSION and data['root'] == self.root:
-                self.files = {path: (changed, size, Song(*song)) for path, (changed, size, song) in data['files'].items()}
+                self.files = {path: (tuple(state), Song(*song)) for path, (state, song) in data['files'].items()}
                 self.images = data['images']
                 self._publish(self.files)   # There is music right away, changes follow
         except FileNotFoundError:

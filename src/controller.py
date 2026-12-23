@@ -1120,7 +1120,7 @@ class PlaybackController:
         """
         songs = []
         album = self.db[str(album_id)]
-        akey = album.get("key")
+        akey = album.get("key") or str(album_id)
         
         for item in album.get("tracks", {}).values():
             song = {
