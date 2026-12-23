@@ -61,9 +61,7 @@ small { color: var(--muted); font-size: 14.5px; }
 .meta { position: relative; }     /* Above the shadow of the cover */
 .meta h1 { font-size: 36px; line-height: 1.1; font-weight: 800; letter-spacing: -.015em; overflow-wrap: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .meta p { font-size: 19px; color: var(--muted); margin-top: 6px; min-height: 1.4em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.track { height: 10px; border-radius: 5px; background: var(--card-on); overflow: hidden; }
-.track i { display: block; height: 100%; width: 0; border-radius: 5px; background: var(--accent); }
-.times { display: flex; justify-content: space-between; color: var(--muted); font-size: 15px; font-variant-numeric: tabular-nums; margin-top: 8px; min-height: 1.4em; }
+.times { display: flex; justify-content: space-between; color: var(--muted); font-size: 15px; font-variant-numeric: tabular-nums; margin-top: -6px; min-height: 1.4em; }
 .keys { justify-content: space-between; }
 .keys button { width: 64px; height: 64px; display: flex; align-items: center; justify-content: center; border-radius: 50%; }
 .keys svg { width: 30px; height: 30px; }
@@ -78,6 +76,11 @@ input[type=range]::-webkit-slider-runnable-track { height: 14px; border-radius: 
 input[type=range]::-moz-range-track { height: 14px; border-radius: 7px; background: linear-gradient(90deg, var(--accent) var(--fill), var(--card-on) var(--fill)); }
 input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 30px; height: 30px; margin-top: -8px; border-radius: 50%; background: #fff; box-shadow: 0 3px 10px rgba(0, 0, 0, .5); }
 input[type=range]::-moz-range-thumb { width: 30px; height: 30px; border: 0; border-radius: 50%; background: #fff; }
+/* Position in the song: only a bar when it cannot be changed. Scrolling over it must not move it. */
+#seek { margin-left: 0; touch-action: pan-y; }
+#seek:disabled { cursor: default; opacity: 1; }
+#seek:disabled::-webkit-slider-thumb { visibility: hidden; }
+#seek:disabled::-moz-range-thumb { visibility: hidden; }
 
 /* Right side: music, queue, rooms */
 .side { display: flex; flex-direction: column; background: rgba(12, 12, 13, .5); border-radius: 26px; overflow: hidden; }
@@ -106,6 +109,7 @@ input[type=range]::-moz-range-thumb { width: 30px; height: 30px; border: 0; bord
 .row .text { flex: 1; }
 .row .open { flex: 1; display: flex; align-items: center; text-align: left; min-height: 52px; }
 .row .open .text { margin-left: 12px; }
+.row .open .text:first-child { margin-left: 0; }
 .row .text b, .row .text small { overflow: hidden; text-overflow: ellipsis; }
 #library.waiting { pointer-events: none; }
 #library.waiting #found-songs { opacity: .45; }
@@ -131,6 +135,7 @@ input[type=range]::-moz-range-thumb { width: 30px; height: 30px; border: 0; bord
 .sheet h2 { font-size: 27px; line-height: 1.12; }
 .actions { display: grid; grid-template-columns: 1fr 1fr; grid-gap: 12px; margin: 20px 0 8px; }
 .actions button, .menu button, .menu a { min-height: 60px; border-radius: 30px; background: var(--card-on); font-weight: 600; font-size: 17px; }
+.actions .full { grid-column: 1 / -1; }
 .actions .main { background: var(--accent); color: var(--on-accent); }
 .menu { display: grid; grid-gap: 10px; margin: 18px 0; }
 .menu button, .menu a { display: flex; flex-direction: column; justify-content: center; text-align: left; border-radius: 18px; padding: 10px 20px; color: inherit; text-decoration: none; background: var(--card); }
@@ -144,7 +149,8 @@ input[type=range]::-moz-range-thumb { width: 30px; height: 30px; border: 0; bord
 #wall p { font-size: 3vmin; color: var(--muted); margin-top: 1vmin; }
 
 #banner { position: fixed; top: 0; left: 0; right: 0; z-index: 8; padding: 14px 20px; text-align: center; font-weight: 600; background: #f0b84a; color: var(--on-accent); }
-#toast { position: fixed; left: 50%; bottom: 26px; z-index: 9; max-width: 92vw; padding: 17px 26px; border-radius: 30px; background: var(--text); color: var(--on-accent); font-weight: 600; opacity: 0; visibility: hidden; transform: translate(-50%, 20px); transition: opacity .2s, transform .2s, visibility .2s; }
+#toast button { min-height: 44px; margin: -10px -14px -10px 16px; padding: 0 18px; border-radius: 22px; background: var(--on-accent); color: var(--text); }
+#toast { display: flex; align-items: center; position: fixed; left: 50%; bottom: 26px; z-index: 9; max-width: 92vw; padding: 17px 26px; border-radius: 30px; background: var(--text); color: var(--on-accent); font-weight: 600; opacity: 0; visibility: hidden; transform: translate(-50%, 20px); transition: opacity .2s, transform .2s, visibility .2s; }
 #toast.show { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
 
 /* Tablet on its side */

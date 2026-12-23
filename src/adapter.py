@@ -160,11 +160,12 @@ class ControllerAdapter:
         """Enqueue toggle shuffle command"""
         self.controller.command_queue.put(Command(CommandType.TOGGLE_SHUFFLE))
     
-    def enqueue_add_album(self, album_id: str):
-        """Enqueue add album command"""
+    def enqueue_add_album(self, album_id: str, when: Optional[str] = None):
+        """Enqueue add album command; when is 'now', 'next' or None for the end"""
         self.controller.command_queue.put(create_command(
             CommandType.ADD_ALBUM,
-            album_id=album_id
+            album_id=album_id,
+            when=when
         ))
     
     def enqueue_add_song(self, song_data: Dict):
@@ -174,12 +175,34 @@ class ControllerAdapter:
             **song_data
         ))
     
-    def enqueue_add_songs(self, songs: List[Dict]):
-        """Enqueue add multiple songs command"""
+    def enqueue_add_songs(self, songs: List[Dict], when: Optional[str] = None):
+        """Enqueue add multiple songs command; when is 'now', 'next' or None for the end"""
         self.controller.command_queue.put(create_command(
             CommandType.ADD_SONGS,
-            songs=songs
+            songs=songs,
+            when=when
         ))
+    
+    def enqueue_queue_remove(self, qid: int):
+        """Enqueue removing one song from the queue"""
+        self.controller.command_queue.put(create_command(CommandType.QUEUE_REMOVE, qid=qid))
+    
+    def enqueue_queue_move(self, qid: int, position: int):
+        """Enqueue moving one song of the queue, position 0 is next"""
+        self.controller.command_queue.put(create_command(
+            CommandType.QUEUE_MOVE, qid=qid, position=position))
+    
+    def enqueue_queue_play(self, qid: int):
+        """Enqueue playing one song of the queue now"""
+        self.controller.command_queue.put(create_command(CommandType.QUEUE_PLAY, qid=qid))
+    
+    def enqueue_queue_undo(self, qid: Optional[int] = None):
+        """Enqueue putting back what was removed with this song, or last"""
+        self.controller.command_queue.put(create_command(CommandType.QUEUE_UNDO, qid=qid))
+    
+    def enqueue_seek(self, seconds: int, qid: Optional[int] = None):
+        """Enqueue going to a position in the current song; with qid only if it is this one"""
+        self.controller.command_queue.put(create_command(CommandType.SEEK, seconds=seconds, qid=qid))
     
     def enqueue_clear_queue(self):
         """Enqueue clear queue command"""

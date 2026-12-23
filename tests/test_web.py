@@ -70,7 +70,7 @@ def test_new_album_data_is_noticed(fetch, media):  # noqa: F811
 def test_page_only_uses_existing_endpoints():
     """Every path that app.js asks for is handled by server.py"""
     script, handler = (WEB / 'app.js').read_text(), (ROOT / 'server.py').read_text()
-    paths = set(re.findall(r"(?:api|send|sendVolume|EventSource)\([`']/?([\w-]+)", script))
+    paths = set(re.findall(r"(?:api|send|sendVolume|EventSource|addButtons)\([`']/?([\w-]+)", script))
     paths |= set(re.findall(r'data-(?:send|add)="([\w-]+)', script))
     assert {'state', 'current', 'speakers', 'setzone', 'playlist', 'events'} <= paths
     missing = [path for path in paths if not re.search(f"""/{path}['"/]""", handler)]

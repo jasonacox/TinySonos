@@ -39,7 +39,7 @@ appliances often run old browsers. The previous page is classic.html.
                 <p id="artist"></p>
             </div>
             <div class="progress">
-                <div class="track" id="progress" role="progressbar" aria-label="Position in song" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+                <input type="range" id="seek" aria-label="Position in song" min="0" max="1" value="0" disabled>
                 <div class="times"><span id="elapsed"></span><span id="remaining"></span></div>
             </div>
             <div class="keys">
@@ -74,7 +74,7 @@ appliances often run old browsers. The previous page is classic.html.
 
     <div class="cover" id="sheet" hidden><div class="sheet" role="dialog" aria-modal="true" id="sheet-body" tabindex="-1"></div></div>
     <button id="wall" aria-label="Close wall view" hidden></button>
-    <div id="toast" role="status"></div>
+    <div id="toast" role="status"><span></span><button hidden>Undo</button></div>
 
     <script src="app.js"></script>
 </body>

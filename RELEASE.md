@@ -5,9 +5,7 @@
 Ideas in rough order. Suggestions and pull requests are welcome.
 
 ### Next
-- [ ] **Edit the queue**: remove a song, move it, play it next, play an album now
 - [ ] **Keep the queue** when TinySonos restarts or is updated
-- [ ] **Jump within a song**: the progress bar only shows the position today
 
 ### Later
 - [ ] Sleep timer
@@ -21,7 +19,22 @@ Ideas in rough order. Suggestions and pull requests are welcome.
 
 ---
 
-## v0.3.0 - Find the Song (Current)
+## v0.4.0 - Your Queue (Current)
+
+### ✨ New
+- **Play now, play next or add to the queue**: for every song, album and playlist. Play now keeps the rest of the queue and goes on with it afterwards.
+- **Edit the queue**: remove a song, play it next, play it now, or move it to the end.
+- **Undo** after removing a song or clearing the queue.
+- **Jump within a song**: drag the progress bar.
+
+### 🔧 API
+- `/albumadd/{id}`, `/addsong/{key}`, `/playlist/{name}` and `/playfile/{path}` accept `?when=now` and `?when=next`.
+- `/queue/remove/{qid}`, `/queue/move/{qid}/{position}`, `/queue/play/{qid}` and `/queue/undo/{qid}` edit the queue. Every song in `/queue` has a `qid`.
+- `/seek/{seconds}` goes to a position in the current song, and the event `position_changed` reports it.
+
+---
+
+## v0.3.0 - Find the Song
 
 ### ✨ New
 - **Search for songs** by title and artist, together with albums and playlists. Words can be in any order, and accents and punctuation do not matter: `beyonce` finds Beyoncé.
