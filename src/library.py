@@ -4,6 +4,7 @@ title, artist, album and cover from them, so that no other program is needed.
 """
 
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -154,8 +155,9 @@ def group_albums(songs: Dict[str, Song]) -> Dict[Tuple, List[Tuple[str, Song]]]:
         for path, song in albums[album_id]:
             artists[song.artist.casefold()].append((path, song))
         several = list(artists.values())
-        if len(several) > 1 and all(len(members) > 1 for members in several) and any(
-                _overlap(several[0], members) for members in several[1:]):
+        # An artist with a single song is the sign of a compilation, where numbers can repeat for each disc
+        if all(len(members) > 1 for members in several) and any(
+                _overlap(*pair) for pair in itertools.combinations(several, 2)):
             del albums[album_id]
             for artist, members in artists.items():
                 albums[(*album_id, artist)] = members

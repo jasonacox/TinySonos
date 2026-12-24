@@ -266,6 +266,16 @@ def test_several_albums_in_one_folder(folder):
                               ('Mix', 'Various Artists', ['m1', 'm2', 'm3'])]
 
 
+@pytest.mark.parametrize('first, expected', [((3, 4), 3), ((3,), 1)])
+def test_several_albums_in_one_folder_compares_all_artists(folder, first, expected):
+    """Only the second and third artist have the same numbers. A single song means that it is a compilation."""
+    for artist, tracks in (('A', first), ('B', (1, 2)), ('C', (1, 2))):
+        for track in tracks:
+            folder.put(f'{artist}{track}.mp3', title=f'{artist}{track}', artist=artist, album='Hits', track=track)
+    folder.scan()
+    assert len(folder.published.db) == expected
+
+
 def test_album_artist_on_some_songs_and_two_ways_to_write_accents(folder):
     folder.put('a/1.mp3', title='1', artist='Björk', album='D\u00e9but', albumartist='Björk', track=1)
     folder.put('a/2.mp3', title='2', artist='Guest', album='De\u0301but', track=2)
