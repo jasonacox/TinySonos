@@ -87,6 +87,7 @@ TinySonos/
 │   ├── controller.py   # Playback controller (single thread)
 │   ├── zone.py         # Zone keeper (missing and moved speakers)
 │   ├── search.py       # Song search
+│   ├── library.py      # Reads the music folder
 │   ├── adapter.py      # Backward compatibility bridge
 │   └── commands.py     # Command system
 ├── web/

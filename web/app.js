@@ -25,6 +25,8 @@ let otherApp = false;       // ... and it comes from another app
 let lastOurs = {};
 let rooms = [];
 let albums = null, recent = [], playlists = [];     // albums is null until loaded
+let library = {scanning: false, songs: 0, done: 0, total: 0, error: ''};
+let libraryMoved = 0;       // Time when the list changed by itself
 let tab = 'music';
 let live = false;           // Server-sent events are connected
 
@@ -346,10 +348,24 @@ function loadLibrary() {
         playlists = lists.sort((a, b) => a.localeCompare(b));
         recent = latest.slice(0, 12);
         albums = all.sort((a, b) => String(a.title).localeCompare(String(b.title)));
+        if (albums.length) libraryMoved = Date.now();
         songs.for = '';         // Search the new library, if there is a search
         find();
     }).catch(quiet);        // Tried again by the timer below
 }
+
+// Reading a large music folder for the first time takes a while: say how far it is
+function showLibraryStatus(status) {
+    library = status;
+    const line = $('library-status');
+    line.hidden = !status.scanning && !status.error;
+    line.textContent = status.error ? status.error + (status.songs ? '. The music that is known stays here.' : '.')
+        : status.total ? `Reading your music: ${status.done.toLocaleString()} of ${status.total.toLocaleString()} songs` : 'Looking for music\u2026';
+    // Checking a known folder is quick and not worth a message
+    if (status.scanning && !status.error && status.total && status.done === status.total) line.hidden = true;
+    if (albums && !albums.length) showLibrary();
+}
+const loadLibraryStatus = () => api('library').then(showLibraryStatus).catch(quiet);
 
 const albumTiles = list => list.map(album => `<button data-album="${esc(album.key)}"><div class="square">${cover(album.thumbfile)}</div><b>${esc(album.title)}</b><small>${esc(album.artist)}</small></button>`).join('');
 const playlistName = file => file.replace(/\.m3u8?$/i, '');
@@ -413,10 +429,12 @@ function showLibrary() {
     if (!html) {
         html = albums === null || songs.for !== wanted ? `<p class="empty">${wanted ? 'Searching' : 'Loading'}\u2026</p>`
             : wanted ? `<div class="empty"><b>Nothing found</b>No song, album, artist or playlist matches \u201c${esc(typed)}\u201d.</div>`
-            : '<div class="empty"><b>No music yet</b>Add playlists or export your albums from Plex. The README explains how.</div>';
+            : library.scanning ? '' : '<div class="empty"><b>No music yet</b>Put songs or albums in the music folder. They appear here by themselves.</div>';
     }
+    const drawn = $('all-albums') ? $('all-albums').children.length : 0, scroll = $('music').scrollTop;
     $('library').innerHTML = html;
-    drawAlbums();
+    do drawAlbums(); while ($('all-albums') && $('all-albums').children.length < Math.min(drawn, matching.length));
+    $('music').scrollTop = scroll;
 }
 
 // Large libraries: draw the next part of a list when its end comes near
@@ -493,7 +511,7 @@ function openMore() {
         <button data-send="stop" data-say="Stopped">Stop<small>End playback and keep the queue</small></button>
         <button data-send="disconnect" data-say="Other app stopped">Stop another app<small>End what Apple Music, Spotify or Alexa plays here</small></button>
         <button data-send="rescan" data-say="Speakers checked">Look for speakers</button>
-        <button data-send="loaddb" data-say="Library loaded">Reload the music library</button>
+        <button data-send="loaddb" data-say="Looking for new music">Look for new music<small>${library.songs ? library.songs.toLocaleString() + ' songs in ' + library.albums.toLocaleString() + ' albums' : ''}</small></button>
         <a href="classic.html">Classic page</a>
         </div><div class="actions"><button data-close>Close</button></div>`);
 }
@@ -643,6 +661,7 @@ document.addEventListener('click', event => {
     const data = button.dataset;
     // The list moved just before the finger came down, so this may not be the song that was meant
     if ($('queue').contains(button) && Date.now() - queueMoved < 400) return;
+    if ($('library').contains(button) && Date.now() - libraryMoved < 400) return;
     if (buttons[button.id]) buttons[button.id]();
     else if (data.song) openSong(data);
     else if (data.queued) openQueued(Number(data.queued));
@@ -723,6 +742,8 @@ function connect() {
         setTimeout(loadNow, 1500);      // Sonos knows the exact position by then
     });
     on('position_changed', data => { now.position = data.position; seekTime = Date.now(); showPosition(); });
+    on('library_changed', loadLibrary);
+    on('library_status', showLibraryStatus);
     on('queue_changed', loadQueue);
     on('volume_changed', data => {
         if (settling(volumeTouched)) return updateLater();     // Echo of our own change
@@ -736,7 +757,7 @@ function connect() {
 }
 
 function refresh() {
-    return Promise.all([loadState(), loadNow(), loadQueue(), loadRooms()]);
+    return Promise.all([loadState(), loadNow(), loadQueue(), loadRooms(), loadLibraryStatus()]);
 }
 
 let version = '';

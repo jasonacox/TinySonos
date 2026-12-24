@@ -5,11 +5,12 @@
 Ideas in rough order. Suggestions and pull requests are welcome.
 
 ### Next
+- [ ] **Playlists in the page**: create, rename, sort and delete them, and save the queue as one
+- [ ] **Upload music in the page**
 - [ ] **Keep the queue** when TinySonos restarts or is updated
 
 ### Later
 - [ ] Sleep timer
-- [ ] Save the queue as a playlist, and edit playlists
 - [ ] Preload the next song in Sonos, for no gap at all
 - [ ] Health check for the container
 
@@ -19,7 +20,23 @@ Ideas in rough order. Suggestions and pull requests are welcome.
 
 ---
 
-## v0.4.0 - Your Queue (Current)
+## v0.5.0 - Just Your Files (Current)
+
+### ✨ New
+- **No Plex needed**: TinySonos reads your music folder and takes titles, artists, albums and covers from the files. It never changes them.
+- Finds new, changed and removed music every 30 minutes, or when you choose **Look for new music** in the menu.
+- Remembers what it read, so the next start is quick. With Docker, add `-v tinysonos:/data` to keep it when you update.
+- If the music folder is not available for a moment, the library stays as it is.
+- If there is a Plex export in the music folder, everything works as before.
+
+### 🔧 API and Settings
+- `LIBRARY` chooses between `auto`, `folder` and `plex`, `DATAPATH` is the folder for what TinySonos remembers.
+- `/library` tells where the library comes from and how far reading it is, and the events `library_status` and `library_changed` report changes.
+- The media server sends FLAC, WAV, AAC, AIFF and WMA files with their own content type.
+
+---
+
+## v0.4.0 - Your Queue
 
 ### ✨ New
 - **Play now, play next or add to the queue**: for every song, album and playlist. Play now keeps the rest of the queue and goes on with it afterwards.
