@@ -67,7 +67,7 @@ TinySonos reads the music folder when it starts and looks for changes every 30 m
 
 Choose **New playlist**, or **Add to playlist** on any song, album or playlist. **Save as playlist** above the queue keeps what is playing now. Tap a song in a playlist to move or remove it.
 
-- **Where they are:** in the `tinysonos` volume, so your music folder can stay read-only. They are normal M3U files. To keep them somewhere else, for example for other programs, set `PLAYLISTPATH` to a folder that TinySonos may write to.
+- **Where they are:** in the `tinysonos` volume, so your music folder can stay read-only. They are normal M3U files. To keep them somewhere else, for example for other programs, set `PLAYLISTPATH` to an existing folder that TinySonos may write to.
 - **Files from other programs:** put `.m3u` or `.m3u8` files in the `M3UPATH` folder. iTunes, VLC, Plex and others can export them. TinySonos plays them and never changes them. To edit one, add it to a new playlist.
 - **PIN:** anyone who can open the page can change the playlists. Set `PIN` to 4 to 12 digits to ask for it before changes. Playing music never needs it. It keeps children and guests from changing things by accident, but it is not strong protection: it is sent unencrypted in your network.
 

@@ -96,5 +96,17 @@ def test_page_avoids_recent_browser_features():
 
 
 @pytest.mark.skipif(not shutil.which('node'), reason='needs Node.js')
+def test_what_the_page_does():
+    result = subprocess.run(['node', str(ROOT / 'tests' / 'page.js')], capture_output=True, text=True, timeout=25)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_classic_page_quotes_playlist_names():
+    page = (WEB / 'classic.html').read_text()
+    assert 'encodeURI(name)' not in page
+    assert "encodeURIComponent(name).replace(/'/g, '%27')" in page
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='needs Node.js')
 def test_script_syntax():
     subprocess.run(['node', '--check', str(WEB / 'app.js')], check=True)

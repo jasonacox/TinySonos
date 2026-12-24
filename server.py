@@ -361,24 +361,35 @@ if MEDIAHOST is None:
     MEDIAHOST = detect_ip_address()
 controller.mediahost = MEDIAHOST
 
+def lasts(folder):
+    """ False if a folder is only in the container, and gone after its next update """
+    while IN_CONTAINER and not os.path.ismount(folder):
+        if folder == os.path.dirname(folder):
+            return False
+        folder = os.path.dirname(folder)
+    return not IN_CONTAINER or folder != os.path.dirname(folder)    # The root is a mount as well
+
 def playlist_folder():
     """ Returns the folder for the playlists made in the page. Raises PlaylistError if they would not last. """
     if PLAYLISTPATH:
-        folder = PLAYLISTPATH
+        # Not created: it can be a network drive that is away for a moment
+        folder = os.path.abspath(PLAYLISTPATH)
+        if not lasts(folder):
+            raise PlaylistError("To keep playlists, PLAYLISTPATH must be in a volume of the container.")
     else:
         data = find_datapath()
         if data is None:
             raise PlaylistError("TinySonos has no folder to write to. Set DATAPATH.")
-        if data == "/data" and IN_CONTAINER and not os.path.ismount(data):
-            # It works, but the next update of the container would delete them
-            raise PlaylistError("To keep playlists, add -v tinysonos:/data to the docker run command.")
+        data = os.path.abspath(data)
+        if not lasts(data):
+            raise PlaylistError("To keep playlists, add -v tinysonos:%s to the docker run command." % data)
         folder = os.path.join(data, "playlists")
-    try:
-        os.makedirs(folder, exist_ok=True)
-    except OSError:
-        pass
+        try:
+            os.makedirs(folder, exist_ok=True)
+        except OSError:
+            pass
     if not os.access(folder, os.W_OK):
-        raise PlaylistError("TinySonos may not write to its playlist folder, %s." % folder)
+        raise PlaylistError("TinySonos can not write to its playlist folder, %s." % folder)
     return folder
 
 playlists = Playlists(playlist_folder, MEDIAPATH, lambda: list_m3u(M3UPATH),
@@ -387,6 +398,15 @@ playlists = Playlists(playlist_folder, MEDIAPATH, lambda: list_m3u(M3UPATH),
 def find_playlist(name):
     """ Returns the path of a playlist, made in the page or in M3UPATH, or None """
     return playlists.path(name) or find_m3u(M3UPATH, name)
+
+def read_playlist(name):
+    """ Returns the songs of a playlist, or None """
+    path = find_playlist(name)
+    try:
+        return read_m3u(path, MEDIAPATH) if path else None
+    except OSError as e:
+        log.warning(f"Playlist not read: {e}")
+        return None
 
 def song_for_queue(song):
     """ Add what the queue needs to a song with a path on the music server """
@@ -423,8 +443,7 @@ def songs_for_playlist(what):
     elif kind == 'queue':
         songs = [adapter.get_playing_copy()] + adapter.get_queue_copy()
     elif kind == 'playlist':
-        path = find_playlist(str(key))
-        songs = read_m3u(path, MEDIAPATH) if path else []
+        songs = read_playlist(str(key)) or []
     songs = [{**song, 'path': song_path(song['path']) if kind != 'playlist' else song['path']}
              for song in songs if song and song.get('path')]
     if not songs:
@@ -559,7 +578,7 @@ class apihandler(BaseHTTPRequestHandler):
     def change(self):
         """Carry out a POST request; returns (status, answer)"""
         length = self.headers.get('Content-Length', '')
-        if not length.isdigit() or int(length) > MAXPAYLOAD:
+        if not re.fullmatch('[0-9]{1,9}', length) or int(length) > MAXPAYLOAD:
             return 413, {"Error": "The request is too large or has no length"}
         body = self.rfile.read(int(length))
         # Other websites can not send JSON here, because browsers ask first
@@ -575,7 +594,7 @@ class apihandler(BaseHTTPRequestHandler):
             data = json.loads(body)
             if not isinstance(data, dict):
                 raise ValueError
-        except ValueError:
+        except (ValueError, RecursionError):
             return 400, {"Error": "The request is not valid"}
         try:
             return 200, {"Response": "OK", **action(data)}
@@ -893,13 +912,13 @@ class apihandler(BaseHTTPRequestHandler):
             message = json.dumps(adapter.get_playing_copy())
         elif self.path == '/listm3u' or self.path == '/playlists':
             # Names of all playlist files
-            message = json.dumps(sorted(set(playlists.files() + list_m3u(M3UPATH))))
+            message = json.dumps(sorted(set(playlists.names() + list_m3u(M3UPATH))))
         elif self.path == '/playlists/status':
             # All playlists, and whether they can be changed
-            own, others = set(playlists.files()), set(list_m3u(M3UPATH))
+            own, names = set(playlists.files()), set(playlists.names() + list_m3u(M3UPATH))
             problem = playlists.problem() if pin.valid else "The PIN must have 4 to 12 digits."
             message = json.dumps({"playlists": [{"file": file, "editable": file in own and not problem}
-                                                for file in sorted(own | others)],
+                                                for file in sorted(names)],
                                   "editing": not problem, "problem": problem, "pin": pin.needed})
         elif self.path.startswith('/playlists/show/'):
             # One playlist, with what the page needs to change it
@@ -908,7 +927,7 @@ class apihandler(BaseHTTPRequestHandler):
                 if playlistfile in playlists.files():
                     shown = {**playlists.read(playlistfile), "editable": pin.valid}
                 else:
-                    path = find_m3u(M3UPATH, playlistfile)
+                    path = find_playlist(playlistfile)
                     shown = {"songs": read_m3u(path, MEDIAPATH), "editable": False} if path else {"Error": "Playlist not found"}
                 for song in shown.get("songs", []):
                     song["known"] = str(song["skey"]) in db_songkey
@@ -920,15 +939,15 @@ class apihandler(BaseHTTPRequestHandler):
             # Return full playlist payload - file specified in URI
             playlistfile = self.path.split('/showplaylist/')[1]
             playlistfile = requests.utils.unquote(playlistfile)
-            path = find_playlist(playlistfile)
-            message = json.dumps(read_m3u(path, MEDIAPATH) if path else {"Error": "Playlist not found"})
+            songs = read_playlist(playlistfile)
+            message = json.dumps({"Error": "Playlist not found"} if songs is None else songs)
         elif self.path.startswith('/playlist/'):
             # Load playlist into queue - file in URI
             # TODO: Add title and other details
             playlistfile = self.path.split('/playlist/')[1]
             playlistfile = requests.utils.unquote(playlistfile)
-            path = find_playlist(playlistfile)
-            songs = read_m3u(path, MEDIAPATH) if path else []
+            found = read_playlist(playlistfile)
+            songs = found or []
             
             # Controller handles shuffle internally based on current setting
             should_shuffle = adapter.shuffle
@@ -937,7 +956,7 @@ class apihandler(BaseHTTPRequestHandler):
             
             formatted_songs = [song_for_queue(song) for song in songs]
             adapter.enqueue_add_songs(formatted_songs, when)
-            message = json.dumps({"Response": "Added {} Songs".format(len(formatted_songs))} if path
+            message = json.dumps({"Response": "Added {} Songs".format(len(formatted_songs))} if found is not None
                                  else {"Error": "Playlist not found"})
         elif self.path.startswith('/addsong/'):
             # Load single song into queue - key in URI

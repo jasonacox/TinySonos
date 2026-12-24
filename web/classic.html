@@ -956,12 +956,15 @@ Credits:
                                 const name = playlists[i];
                                 const count = counts[i] || 0;
                                 // Display name without .m3u8 extension for cleaner UI
-                                const displayName = name.replace(/\.m3u8?$/i, '');
+                                const displayName = name.replace(/\.m3u8?$/i, '')
+                                    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                                // Safe inside of the quotes below: a name can have an apostrophe
+                                const link = 'playlist/' + encodeURIComponent(name).replace(/'/g, '%27');
                                 output += '<tr>' +
-                                        '<td><a href="#" onclick="javascript:myclick(\'playlist/' + encodeURI(name) + '\'); return false;">' + displayName + '</a></td>' +
+                                        '<td><a href="#" onclick="javascript:myclick(\'' + link + '\'); return false;">' + displayName + '</a></td>' +
                                         '<td style="text-align:center;">' + count + '</td>' +
                                         '<td style="text-align:center;">' +
-                                            '<button class="add-queue" aria-label="Add to Queue" title="Add to Queue" onclick="javascript:myclick(\'playlist/' + encodeURI(name) + '\');">+</button>' +
+                                            '<button class="add-queue" aria-label="Add to Queue" title="Add to Queue" onclick="javascript:myclick(\'' + link + '\');">+</button>' +
                                         '</td>' +
                                         '</tr>';
                         }

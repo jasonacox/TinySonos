@@ -1,8 +1,8 @@
 """
 Playlists for TinySonos: reads M3U files, and keeps the playlists made in the page.
 
-Only playlists in the folder of TinySonos are ever changed. They are normal M3U
-files. An extra comment line for each song holds what M3U has no place for.
+Only playlists that TinySonos made are ever changed. They are normal M3U files.
+A comment marks them, and one for each song holds what M3U has no place for.
 """
 
 import collections
@@ -23,8 +23,10 @@ log = logging.getLogger(__name__)
 
 EXTENSIONS = ('.m3u', '.m3u8')
 OURS = '#TINYSONOS:'
+MARK = b'#EXTM3U\n#TINYSONOS\n'       # Start of the files that TinySonos made
 FIELDS = ('length', 'title', 'path', 'album', 'artist', 'albumartist', 'skey', 'akey')
 MAX_SONGS = 10000
+TAKEN = 'There is already a playlist with this name'
 
 
 class PlaylistError(Exception):
@@ -42,7 +44,7 @@ def _seconds(length) -> int:
         for part in str(length).split(':'):
             total = total * 60 + int(float(part))
         return total
-    except ValueError:
+    except (ValueError, OverflowError):
         return -1
 
 
@@ -51,9 +53,9 @@ def _from_comment(line: str) -> Optional[Dict]:
     try:
         data = json.loads(line[len(OURS):])
         song = {field: data.get(field) for field in FIELDS}
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         return None
-    if not isinstance(song['path'], str) or not song['path'].startswith('/'):
+    if not isinstance(song['path'], str) or not song['path']:
         return None
     if any(isinstance(value, (dict, list)) for value in song.values()):
         return None
@@ -93,9 +95,28 @@ def parse_m3u(text: str, folder: str = '', media: str = '') -> List[Dict]:
             ours = _from_comment(line)
         elif line and not line.startswith('#'):
             song['path'] = _absolute(line, folder, media)
+            if ours and not _still_there(ours['path'], line, folder, media):
+                ours = None         # Another program changed the file
             songs.append({'id': len(songs), **(ours or song)})
             song, ours = dict.fromkeys(FIELDS), None
     return songs
+
+
+def _visible(path: str, folder: str, media: str) -> str:
+    """The line for a song that other programs understand: where the file is"""
+    if path.startswith(URL_PREFIX):
+        path = os.path.join(media, path[len(URL_PREFIX):])
+        if folder == media or folder.startswith(os.path.join(media, '')):
+            path = os.path.join('.', os.path.relpath(path, folder))
+    return re.sub(r'[\r\n]', ' ', path).encode('utf-8', 'replace').decode()
+
+
+def _still_there(path: str, line: str, folder: str, media: str) -> bool:
+    """True if this line of a file is still for the path that TinySonos wrote in its comment"""
+    if line == _visible(path, folder, media).strip():
+        return True
+    # The music folder can have another name now, e.g. in a container
+    return path.startswith(URL_PREFIX) and line.endswith(_visible(path, '', '/').strip())
 
 
 def _absolute(path: str, folder: str, media: str) -> str:
@@ -119,10 +140,14 @@ def _decode(content: bytes) -> str:
         return content.decode('latin-1')    # Common for .m3u files of older programs
 
 
+def _playlist_files(path: str) -> List[str]:
+    return [name for name in os.listdir(path) if name.lower().endswith(EXTENSIONS)]
+
+
 def list_m3u(path: str) -> List[str]:
     """Return the names of the playlist files in a folder"""
     try:
-        return [name for name in os.listdir(path) if name.lower().endswith(EXTENSIONS)]
+        return _playlist_files(path)
     except OSError as e:
         # The albums do not depend on it
         log.warning(f"The playlist folder is not available: {e}")
@@ -143,7 +168,7 @@ def format_m3u(songs: List[Dict], folder: str, media: str) -> bytes:
     def line(value) -> str:
         return ' '.join(str(value or '').split())
 
-    lines = ['#EXTM3U']
+    lines = []
     for song in songs:
         name = line(song.get('title')) or posixpath.basename(song['path'])
         artist = line(song.get('artist'))
@@ -151,13 +176,8 @@ def format_m3u(songs: List[Dict], folder: str, media: str) -> bytes:
         if song.get('album'):
             lines.append('#EXTALB:' + line(song['album']))
         lines.append(OURS + json.dumps({field: song.get(field) for field in FIELDS}))
-        path = song['path']
-        if path.startswith(URL_PREFIX):     # For other programs: where the file is
-            path = os.path.join(media, path[len(URL_PREFIX):])
-            if folder == media or folder.startswith(os.path.join(media, '')):
-                path = os.path.join('.', os.path.relpath(path, folder))
-        lines.append(re.sub(r'[\r\n]', ' ', path))
-    return ('\n'.join(lines) + '\n').encode('utf-8', 'replace')
+        lines.append(_visible(song['path'], folder, media))
+    return MARK + ''.join(line + '\n' for line in lines).encode('utf-8', 'replace')
 
 
 def song_path(url: str) -> str:
@@ -173,8 +193,11 @@ def _clean(name) -> str:
     """Return a playlist name that can be a file name on every system"""
     name = unicodedata.normalize('NFC', name) if isinstance(name, str) else ''
     name = re.sub(r'[/\\:*?"<>|]', '-', re.sub(r'[\x00-\x1f\x7f\ud800-\udfff]', ' ', name))
+    name = re.sub('[\u202a-\u202e\u2066-\u2069]', '', name)     # They change the direction of the text around it
     name = ' '.join(name.split()).strip('. ')
-    if not name:
+    if re.fullmatch(r'(con|prn|aux|nul|com\d|lpt\d)', name, re.IGNORECASE):
+        name += '-'         # Windows can not have these
+    if not any(unicodedata.category(letter)[0] in 'LNPS' for letter in name):
         raise PlaylistError('The playlist needs a name')
     if len(name) > 80 or len(name.encode()) > 200:
         raise PlaylistError('This name is too long')
@@ -216,21 +239,25 @@ class Playlists:
     def problem(self) -> str:
         """Why playlists can not be changed, or an empty text"""
         try:
-            self._folder()
+            self._names()
             return ''
         except PlaylistError as e:
             return str(e)
 
-    def files(self) -> List[str]:
-        """Names of the playlists that can be changed"""
+    def names(self) -> List[str]:
+        """Names of all playlists in the folder"""
         try:
-            return list_m3u(self._folder())
+            return self._names()
         except PlaylistError:
             return []
 
+    def files(self) -> List[str]:
+        """Names of the playlists that can be changed: those that TinySonos made"""
+        return [file for file in self.names() if self._is_ours(file)]
+
     def path(self, file: str) -> Optional[str]:
-        """Path of a playlist that can be changed, or None"""
-        return os.path.join(self._folder(), file) if file in self.files() else None
+        """Path of a playlist in the folder, or None"""
+        return os.path.join(self._folder(), file) if file in self.names() else None
 
     def read(self, file: str) -> Dict:
         """Return the version and the songs of a playlist"""
@@ -240,8 +267,8 @@ class Playlists:
     def create(self, name: str, songs: List[Dict]) -> Dict:
         with self._lock:
             file = _clean(name) + '.m3u8'
-            self._must_be_free(file)
-            self._save(file, songs)
+            self._must_be_free(file, others=self._others())
+            self._save(file, songs, new=True)
         self._on_change()
         return {'file': file, 'added': len(songs)}
 
@@ -250,8 +277,12 @@ class Playlists:
             self._load(file)
             new = _clean(name) + os.path.splitext(file)[1]
             if new != file:
-                self._must_be_free(new, file)
-                self._do(os.rename, self._at(file), self._at(new))
+                self._must_be_free(new, file, self._others())
+                old, target = self._at(file), self._at(new)
+                # The same file has both names if only upper and lower case differ
+                if os.path.lexists(target) and not self._do(os.path.samefile, old, target):
+                    raise PlaylistError(TAKEN)
+                self._do(os.rename, old, target)
         self._on_change()
         return {'file': new}
 
@@ -293,9 +324,9 @@ class Playlists:
             file, content, rev = self._undo[number]
             if rev is None:
                 self._must_be_free(file)
-            elif file not in self.files() or self._rev(self._load(file)) != rev:
+            elif file not in self._names() or self._rev(self._load(file)) != rev:
                 raise PlaylistError('The playlist was changed since')
-            self._write(file, content)
+            self._write(file, content, new=rev is None)
             del self._undo[number]
         self._on_change()
         return {'file': file}
@@ -317,23 +348,38 @@ class Playlists:
             log.error(f"Playlist not changed: {e}")
             raise PlaylistError('The playlist could not be saved')
 
-    def _must_be_free(self, file: str, current: str = None):
-        taken = [name for name in self.files() if name != current] + self._others()
-        if current in taken:
-            taken.remove(current)       # Both folders are the same
+    def _names(self) -> List[str]:
+        """Without a complete list, a change could hit another playlist: raises PlaylistError"""
+        try:
+            return _playlist_files(self._folder())
+        except OSError as e:
+            log.warning(f"The playlist folder is not available: {e}")
+            raise PlaylistError('The playlist folder is not available')
+
+    def _is_ours(self, file: str) -> bool:
+        try:
+            with open(self._at(file), 'rb') as f:
+                return f.read(len(MARK)) == MARK
+        except OSError:
+            return False
+
+    def _must_be_free(self, file: str, current: str = None, others: List[str] = ()):
+        taken = [name for name in self._names() if name != current] + [name for name in others if name != current]
         if _same(file) in map(_same, taken):
-            raise PlaylistError('There is already a playlist with this name')
+            raise PlaylistError(TAKEN)
 
     def _load(self, file: str) -> bytes:
-        path = self.path(file) if isinstance(file, str) else None
-        if not path:
-            raise PlaylistError(self.problem() or 'This playlist can not be changed')
+        if file not in self._names():
+            raise PlaylistError('This playlist is no longer there')
         try:
-            with open(path, 'rb') as f:
-                return f.read()
+            with open(self._at(file), 'rb') as f:
+                content = f.read()
         except OSError as e:
             log.warning(f"Playlist not read: {e}")
             raise PlaylistError('The playlist could not be read')
+        if not content.startswith(MARK):
+            raise PlaylistError('Another program made this playlist. To change it, add it to a new playlist.')
+        return content
 
     def _songs(self, content: bytes) -> List[Dict]:
         return parse_m3u(_decode(content), self._folder(), self._media)
@@ -347,24 +393,29 @@ class Playlists:
             raise PlaylistError('This song is not in the playlist')
         return content, songs
 
-    def _save(self, file: str, songs: List[Dict]) -> str:
+    def _save(self, file: str, songs: List[Dict], new: bool = False) -> str:
         if len(songs) > MAX_SONGS:
             raise PlaylistError(f'A playlist can have {MAX_SONGS:,} songs')
         content = format_m3u(songs, os.path.normpath(self._folder()), self._media)
-        self._write(file, content)
+        self._write(file, content, new)
         return self._rev(content)
 
-    def _write(self, file: str, content: bytes):
-        """Write a complete file or none"""
+    def _write(self, file: str, content: bytes, new: bool = False):
+        """Write a complete file or none. A new file never replaces one, even if the list of files missed it."""
+        path, temporary = self._at(file), os.path.join(self._folder(), '.tinysonos.tmp')
+
         def write():
-            path = self._at(file)
-            temporary = os.path.join(self._folder(), '.tinysonos.tmp')
             with open(temporary, 'wb') as f:
                 f.write(content)
                 f.flush()
                 os.fsync(f.fileno())
+            if new:
+                open(path, 'x').close()     # Fails if there is one
             os.replace(temporary, path)
-        self._do(write)
+        try:
+            self._do(write)
+        except PlaylistError as e:
+            raise PlaylistError(TAKEN) if isinstance(e.__context__, FileExistsError) else e
 
     def _remember(self, file: str, content: bytes, rev: Optional[str]) -> int:
         self._undo_id += 1

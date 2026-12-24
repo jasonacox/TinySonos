@@ -4,13 +4,14 @@ Tests for playlists: M3U files, changes from several screens, and the PIN.
 
 import json
 import os
+import socket
 import threading
 
 import pytest
 import requests
 
 from src.pin import Pin
-from src.playlists import Playlists, PlaylistError, format_m3u, parse_m3u, song_path
+from src.playlists import Playlists, PlaylistError, format_m3u, parse_m3u, read_m3u, song_path
 from tests.test_server import media, serve, server, wait_for  # noqa: F401  (fixtures)
 
 
@@ -38,7 +39,8 @@ def titles(lists, file):
 ODD = [song('1', title='A - B - C', artist='X - Y'), song('2', title='Line\nbreak', path='/_music/new\nline.mp3'),
        song('3', title='\u2028 \x85 \u00fc \u65e5\u672c', path='/_music/\u2028\x85#%.mp3'), song('4', title=None, artist=None, length='3:20'),
        song('5', length=None, akey=None, skey=None), song('6', path='/_music/ space .mp3'), song('7', path='/_music/#1.mp3'),
-       song('8', path='/_music/bad\udcff.mp3')]
+       song('8', path='/_music/bad\udcff.mp3'), song('9', path='http://radio/x', title='A - B', artist=None),
+       song('10', path='../outside/x.mp3'), song('11', path='/plex/a%20b.mp3')]
 
 
 @pytest.mark.parametrize('folder', ['/data/playlists', '/music', '/music/my lists'])
@@ -52,7 +54,7 @@ def test_every_song_comes_back_as_it_was(folder):
 def test_other_programs_can_use_the_file(folder, path):
     lines = format_m3u([song('1')], folder, '/music').decode().splitlines()
     assert lines[0] == '#EXTM3U'
-    assert lines[1] == '#EXTINF:200,Artist - 1'
+    assert lines[2] == '#EXTINF:200,Artist - 1'
     assert lines[-1] == path
     assert all(line.startswith('#') for line in lines[:-1])
 
@@ -78,7 +80,8 @@ def test_only_line_ends_end_a_line():
     assert [entry['path'] for entry in parse_m3u('/a\u2028b\x85c\x0bd.mp3\r\n/2.mp3')] == ['/a\u2028b\x85c\x0bd.mp3', '/2.mp3']
 
 
-@pytest.mark.parametrize('comment', ['x', '[]', '{}', '{"path": 5}', '{"path": "http://x"}', '{"path": "/x", "title": {}}'])
+@pytest.mark.parametrize('comment', ['x', '[]', '{}', '{"path": 5}', '{"path": "/other.mp3"}', '{"path": "/real.mp3", "title": {}}',
+                                     '[' * 5000])
 def test_broken_comment_falls_back_to_the_line(comment):
     assert parse_m3u(f'#EXTM3U\n#TINYSONOS:{comment}\n/real.mp3')[0]['path'] == '/real.mp3'
 
@@ -91,7 +94,7 @@ def test_cover_key_can_not_be_a_path():
 def test_old_encodings(lists):
     (lists.dir / 'old.m3u').write_bytes('#EXTM3U\n/B\u00fccher.mp3\n'.encode('latin-1'))
     (lists.dir / 'bom.m3u').write_bytes('\ufeff#EXTM3U\n/B\u00fccher.mp3\n'.encode())
-    assert [lists.read(file)['songs'][0]['path'] for file in ('old.m3u', 'bom.m3u')] == ['/B\u00fccher.mp3'] * 2
+    assert [read_m3u(str(lists.dir / file))[0]['path'] for file in ('old.m3u', 'bom.m3u')] == ['/B\u00fccher.mp3'] * 2
 
 
 def test_path_from_queue():
@@ -113,7 +116,8 @@ def test_create_add_and_sort(lists):
 
 
 @pytest.mark.parametrize('name, file', [('AC/DC', 'AC-DC'), ('../../x', '-..-x'), ('..', None), ('', None), (None, None), ('.', None),
-                                        ('a\x00b\nc', 'a b c'), ('x' * 81, None), ('\u65e5' * 80, None), ('.hidden', 'hidden')])
+                                        ('a\x00b\nc', 'a b c'), ('x' * 81, None), ('\u65e5' * 80, None), ('.hidden', 'hidden'), ('\u200b', None), ('con', 'con-'),
+                                        ('a\u202eb', 'ab'), ('\U0001f3b8', '\U0001f3b8'), ("Mom's #1 (live)", "Mom's #1 (live)")])
 def test_names_are_safe_file_names(lists, name, file):
     if file:
         assert lists.create(name, [])['file'] == file + '.m3u8'
@@ -422,10 +426,16 @@ def test_playlists_are_kept_in_the_data_folder(server, web, tmp_path_factory, mo
 
 def test_same_folder_for_both(server, web, media, monkeypatch):  # noqa: F811
     monkeypatch.setattr(server, 'PLAYLISTPATH', str(media))
-    assert web('/playlists') == ['list.m3u']
-    assert web('/playlists/rename', {'file': 'list.m3u', 'name': 'LIST'})[1]['file'] == 'LIST.m3u'
-    assert web('/playlists/rename', {'file': 'LIST.m3u', 'name': 'New'})[1]['file'] == 'New.m3u'
-    assert web('/playlists/show/New.m3u')['songs'][0]['title'] == 'Listed'
+    before = (media / 'list.m3u').read_bytes()
+    web('/playlists/new', {'name': 'Mine', 'add': {'playlist': 'list.m3u'}})
+    assert web('/playlists') == ['Mine.m3u8', 'list.m3u']
+    assert [entry['editable'] for entry in web('/playlists/status')['playlists']] == [True, False]
+    for action in ('delete', 'rename', 'add'):
+        status, answer = web(f'/playlists/{action}', {'file': 'list.m3u', 'name': 'x', 'add': {'song': 'k1'}})
+        assert status == 409 and 'Another program' in answer['Error']
+    assert (media / 'list.m3u').read_bytes() == before
+    assert web('/playlists/show/list.m3u')['songs'][0]['title'] == 'Listed'
+    assert web('/playlists/rename', {'file': 'Mine.m3u8', 'name': 'mine'})[1]['file'] == 'mine.m3u8'
 
 
 def test_other_screens_are_told(server, web, monkeypatch):  # noqa: F811
@@ -434,3 +444,132 @@ def test_other_screens_are_told(server, web, monkeypatch):  # noqa: F811
     web('/playlists/new', {'name': 'Mine'})
     web('/playlists/new', {'name': 'Mine'})     # Refused
     assert events == ['playlists_changed']
+
+
+# -- When something is wrong -------------------------------------------------
+
+@pytest.fixture
+def blind(lists, monkeypatch):
+    """The folder can not be listed, as with a network drive that has a problem"""
+    lists.create('Party', [song('1')])
+    lists.create('Other', [song('2')])
+    real = os.listdir
+
+    def fail(path):
+        if str(path) == str(lists.dir):
+            raise OSError('Input/output error')
+        return real(path)
+    monkeypatch.setattr(os, 'listdir', fail)
+    return lists
+
+
+def test_nothing_changes_without_the_list_of_playlists(blind):
+    undo = [lambda: blind.create('Party', []), lambda: blind.create('New', []), lambda: blind.rename('Other.m3u8', 'Party'),
+            lambda: blind.delete('Party.m3u8'), lambda: blind.add('Party.m3u8', [song('3')])]
+    for action in undo:
+        with pytest.raises(PlaylistError, match='not available'):
+            action()
+    assert 'not available' in blind.problem()
+    assert blind.files() == []
+    assert [entry['title'] for entry in read_m3u(str(blind.dir / 'Party.m3u8'))] == ['1']
+
+
+def test_new_playlist_never_replaces_a_file(lists, monkeypatch):
+    lists.create('Party', [song('1')])
+    lists.create('Other', [song('2')])
+    before = (lists.dir / 'Party.m3u8').read_bytes()
+    monkeypatch.setattr(lists, '_names', lambda: ['Other.m3u8'])    # The list misses one
+    for action in (lambda: lists.create('Party', []), lambda: lists.rename('Other.m3u8', 'Party')):
+        with pytest.raises(PlaylistError, match='already'):
+            action()
+    assert (lists.dir / 'Party.m3u8').read_bytes() == before
+
+
+def test_undo_of_delete_with_the_same_name_elsewhere(lists):
+    lists.create('Rock', [song('1')])
+    lists._others = lambda: ['Rock.m3u8']       # Another program made one meanwhile
+    lists.undo(lists.delete('Rock.m3u8')['undo'])
+    assert titles(lists, 'Rock.m3u8') == ['1']
+
+
+def test_other_program_moved_a_song(lists):
+    file = lists.create('Rock', [song('1'), song('2')])['file']
+    path = lists.dir / file
+    path.write_text(path.read_text().replace('/a b/1.mp3\n', '/new/one.mp3\n'))
+    first, second = lists.read(file)['songs']
+    assert first['path'].endswith('/new/one.mp3') and first['title'] == '1'
+    assert second['path'] == '/_music/a b/2.mp3'
+
+
+def test_music_folder_has_another_name_now():
+    text = format_m3u([song('1')], '/data/playlists', '/media').decode()
+    assert parse_m3u(text, '/data/playlists', '/other')[0]['path'] == '/_music/a b/1.mp3'
+
+
+def test_accents_can_be_written_in_two_ways(lists):
+    lists._others = lambda: ['Cafe\u0301.m3u']
+    with pytest.raises(PlaylistError, match='already'):
+        lists.create('Caf\u00e9', [])
+
+
+@pytest.mark.parametrize('length', ['inf', 'nan', '1e999', '-', ''])
+def test_odd_length_does_not_block_editing(length):
+    assert format_m3u([song('1', length=length)], '/x', '/music').splitlines()[2].startswith(b'#EXTINF:-1,')
+
+
+def test_song_from_a_playlist_keeps_its_path(web, media):  # noqa: F811
+    (media / 'percent.m3u').write_text('#EXTM3U\n/a%20b.mp3\n')
+    web('/playlists/new', {'name': 'Mine', 'add': {'playlist': 'percent.m3u'}})
+    assert web('/playlists/show/Mine.m3u8')['songs'][0]['path'] == '/a%20b.mp3'
+
+
+def test_song_path_has_one_slash(server, media):  # noqa: F811
+    server.db['1']['tracks']['1']['path'] = ['//a b/1.mp3']
+    assert server.library_song('k1')['path'].endswith(f':{server.MEDIAPORT}/a%20b/1.mp3')
+
+
+def test_unreadable_playlist_gets_an_answer(web, own):
+    (own / 'folder.m3u8').mkdir()
+    for path in ('/playlist/', '/showplaylist/', '/playlists/show/'):
+        assert list(web(path + 'folder.m3u8')) == ['Error']
+
+
+def test_wrong_pins_count_for_each_device(server, web, monkeypatch):  # noqa: F811
+    asked = []
+    monkeypatch.setattr(server.pin, 'refuse', lambda given, device: asked.append((given, device)) or 'no')
+    web('/playlists/new', {'name': 'x'}, pin='1234')
+    assert asked == [('1234', '127.0.0.1')]
+
+
+def test_show_with_unusable_pin(server, web, monkeypatch):  # noqa: F811
+    web('/playlists/new', {'name': 'Mine'})
+    monkeypatch.setattr(server, 'pin', Pin('abc'))
+    assert web('/playlists/show/Mine.m3u8')['editable'] is False
+
+
+@pytest.mark.parametrize('length', ['\u00b2', '-1', 'x', '99999999999'])
+def test_strange_length_gets_an_answer(server, own, length):  # noqa: F811
+    httpd, _ = serve(server, server.apihandler)
+    with socket.create_connection(('127.0.0.1', httpd.server_port), timeout=5) as connection:
+        connection.sendall(f'POST /playlists/new HTTP/1.0\r\nContent-Length: {length}\r\n\r\n'.encode('latin-1'))
+        assert b' 413 ' in connection.recv(100)
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_deep_json_gets_an_answer(web, own):
+    assert web('/playlists/new', data='[' * 3900, headers={'Content-Type': 'application/json'})[0] == 400
+
+
+@pytest.mark.parametrize('mounts, path, fine', [
+    (['/', '/data'], None, True), (['/'], None, False), (['/', '/data'], '/lists', False), (['/', '/media'], '/media/my/lists', True)])
+def test_playlists_must_outlast_the_container(server, monkeypatch, mounts, path, fine):  # noqa: F811
+    monkeypatch.setattr(server, 'IN_CONTAINER', True)
+    monkeypatch.setattr(os.path, 'ismount', lambda folder: folder in mounts)
+    assert server.lasts(path or '/data') is fine
+
+
+def test_missing_playlistpath_is_not_created(server, web, own, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(server, 'PLAYLISTPATH', str(own / 'share'))
+    assert 'can not write' in web('/playlists/status')['problem']
+    assert os.listdir(own) == []

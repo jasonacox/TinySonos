@@ -129,6 +129,7 @@ const quiet = () => {};     // For send(): the user has been told already
 let pin = '';
 const PIN_TIME = 10 * 60;       // Seconds until it has to be entered again, on a screen that everybody uses
 function change(action, data) {
+    const used = pin;
     const request = fetch('/playlists/' + action, {
         method: 'POST',
         headers: {'Content-Type': 'application/json', 'X-TinySonos-PIN': pin},
@@ -141,14 +142,10 @@ function change(action, data) {
         throw error;
     }).then(answer => {
         if (answer.pin) {
-            const wrong = pin ? answer.Error : '';
-            pin = '';
-            return askPin(wrong).then(() => change(action, data));
+            if (pin === used) pin = '';     // Otherwise another one was entered meanwhile
+            return (pin ? Promise.resolve() : askPin(used ? answer.Error : '')).then(() => change(action, data));
         }
-        if (pin) {
-            clearTimeout(change.timer);
-            change.timer = setTimeout(() => { pin = ''; }, PIN_TIME * 1000);
-        }
+        if (pin) keepPin();
         if (answer.Error) {
             toast(answer.Error);
             throw new Error(answer.Error);
@@ -157,27 +154,37 @@ function change(action, data) {
     });
 }
 
-let digits = '', pinDone = null;
+function keepPin() {
+    clearTimeout(keepPin.timer);
+    keepPin.timer = setTimeout(() => { pin = ''; }, PIN_TIME * 1000);
+}
+
+let digits = '';
+let pinWait = null;     // promise, resolve and reject while the PIN is asked. All changes that need it share it.
 function showDigits() {
     $('pin-dots').textContent = '\u2022'.repeat(digits.length);
     $('pin-ok').disabled = digits.length < 4;
 }
 function askPin(message) {
+    if (pinWait) return pinWait.promise;
     digits = '';
     showDigits();
     $('pin-text').textContent = message;
     $('pin').hidden = false;
     $('pin-body').focus();
-    return new Promise((resolve, reject) => { pinDone = {resolve: resolve, reject: reject}; });
+    pinWait = {};
+    pinWait.promise = new Promise((resolve, reject) => { pinWait.resolve = resolve; pinWait.reject = reject; });
+    return pinWait.promise;
 }
 function closePin(ok) {
-    if (!pinDone || ok && digits.length < 4) return;
+    if (!pinWait || ok && digits.length < 4) return;
     pin = ok ? digits : '';
+    if (ok) keepPin();
     digits = '';
     showDigits();
     $('pin').hidden = true;
-    const done = pinDone;
-    pinDone = null;
+    const done = pinWait;
+    pinWait = null;
     if (ok) done.resolve(); else done.reject(new Error('cancelled'));
 }
 function typeDigit(key) {
@@ -422,7 +429,9 @@ function loadPlaylists() {
         if (key === playlistsKey) return;
         playlistsKey = key;
         playlists = status.playlists.sort((a, b) => a.file.localeCompare(b.file));
+        if (editing.on !== status.editing) queueKey = null;     // Draw the queue again, with or without its button
         editing = {on: status.editing, problem: status.problem};
+        if (queueKey === null) loadQueue();
         if (!albums) return;        // Drawn together with them
         libraryMoved = Date.now();
         showLibrary();
@@ -528,13 +537,17 @@ function drawSongs() {
     }
 }
 
+let sheetNumber = 0;        // Changes with every sheet, so that a late answer does not touch another one
 function openSheet(html) {
+    sheetNumber++;
+    $('sheet-body').classList.remove('busy');
     $('sheet-body').innerHTML = html;
     $('sheet').hidden = false;
     $('sheet-body').scrollTop = 0;
     $('sheet-body').focus();
 }
-const closeSheet = () => { $('sheet').hidden = true; };
+const closeSheet = () => { sheetNumber++; $('sheet').hidden = true; };
+const sameSheet = () => { const number = sheetNumber; return () => number === sheetNumber; };
 
 const text = (title, detail) => `<div class="text"><b>${esc(title)}</b><small>${esc(detail)}</small></div>`;
 const songLength = song => toSeconds(song.length) ? clockTime(toSeconds(song.length)) : '';
@@ -584,12 +597,18 @@ const LISTED = 200;         // Songs of a playlist that are shown at first
 let opened = null;          // The playlist in the sheet: file, editable, rev, songs, all
 let collecting = null;      // Music that is about to be added to a playlist: add, name
 
-function loadPlaylist(file) {
-    return send('playlists/show/' + encodeURIComponent(file)).then(list => {
-        opened = Object.assign({file: file, all: !!opened && opened.file === file && opened.all, scroll: 0}, list);
-    });
+const showPath = file => 'playlists/show/' + encodeURIComponent(file);
+function setOpened(file, list) {
+    opened = Object.assign({file: file, all: !!opened && opened.file === file && opened.all, scroll: 0}, list);
 }
-const openPlaylist = file => loadPlaylist(file).then(() => showPlaylist()).catch(quiet);
+function openPlaylist(file) {
+    const here = sameSheet();
+    return send(showPath(file)).then(list => {
+        if (!here()) return;
+        setOpened(file, list);
+        showPlaylist();
+    }).catch(quiet);
+}
 
 function showPlaylist(stay) {
     const name = playlistName(opened.file), songs = opened.songs, shown = opened.all ? songs : songs.slice(0, LISTED);
@@ -626,17 +645,25 @@ function arrange(action, index) {
     const file = opened.file, name = listedName(opened.songs[index]), last = opened.songs.length - 1;
     const data = {file: file, rev: opened.rev, index: index};
     const to = {up: index - 1, down: index + 1, first: 0, last: last}[action];
-    const scroll = opened.scroll;
-    const show = () => { opened.scroll = scroll; };
-    busy((action === 'remove' ? change('remove', data) : change('move', Object.assign({to: to}, data)))
-        .then(answer => loadPlaylist(file).then(() => {
-            show();
-            if (action !== 'remove') return openListed(to);
-            showPlaylist(true);
-            toast(`Removed ${name}`, () => undoPlaylist(answer.undo));
-        }))
-        // Another screen can have changed it: show what is there now
-        .catch(error => error.message === 'cancelled' ? null : loadPlaylist(file).then(() => { show(); showPlaylist(true); }, closeSheet)));
+    const scroll = opened.scroll, here = sameSheet();
+    const reload = () => api(showPath(file)).then(list => {
+        if (list.Error) throw new Error(list.Error);
+        if (!here()) return false;
+        setOpened(file, list);
+        opened.scroll = scroll;
+        return true;
+    });
+    busy((action === 'remove' ? change('remove', data) : change('move', Object.assign({to: to}, data))).then(answer => {
+        if (action === 'remove') toast(`Removed ${name}`, () => undoPlaylist(answer.undo));
+        return reload().then(open => {
+            if (!open) return;
+            if (action === 'remove') showPlaylist(true); else openListed(to);
+        });
+    }).catch(error => {
+        if (error.message === 'cancelled') return;
+        // Another screen can have changed or deleted it: show what is there now
+        reload().then(open => { if (open) showPlaylist(true); }).catch(() => { if (here()) closeSheet(); });
+    }));
 }
 
 const undoPlaylist = id => change('undo', {id: id}).then(answer => {
@@ -646,8 +673,9 @@ const undoPlaylist = id => change('undo', {id: id}).then(answer => {
 
 // The sheet takes no taps until the change is done
 function busy(work) {
+    const here = sameSheet();
     $('sheet-body').classList.add('busy');
-    return work.catch(quiet).then(() => $('sheet-body').classList.remove('busy'));
+    return work.catch(quiet).then(() => { if (here()) $('sheet-body').classList.remove('busy'); });
 }
 
 // Choose the playlist that gets this music
@@ -669,7 +697,7 @@ function askName(title, name, done, detail) {
         const typed = $('name').value.trim();
         if (!typed) return $('name').focus();
         $('name').blur();       // Hide the keyboard
-        busy(done(typed));
+        busy(done(typed, sameSheet()));
     });
     $('name').focus();
 }
@@ -814,16 +842,19 @@ const buttons = {
     everywhere: () => regroup(rooms.filter(room => !room.state)
         .reduce((before, room) => before.then(() => send('speaker_join/' + room.ip)), Promise.resolve()), 'Playing everywhere'),
     'find-clear': () => { $('find').value = ''; find(); $('find').focus(); },
-    'new-playlist': () => askName('New playlist', '', name => change('new', {name: name}).then(answer => openPlaylist(answer.file))),
-    'save-queue': () => askName('Save as playlist', '', name => change('new', {name: name, add: {queue: true}}).then(answer => { closeSheet(); toast(`Saved ${plural(answer.added, 'song')} as ${playlistName(answer.file)}`); }), 'The current song and everything that is up next'),
+    'new-playlist': () => askName('New playlist', '', (name, here) => change('new', {name: name}).then(answer => here() && openPlaylist(answer.file))),
+    'save-queue': () => askName('Save as playlist', '', (name, here) => change('new', {name: name, add: {queue: true}}).then(answer => { if (here()) closeSheet(); toast(`Saved ${plural(answer.added, 'song')} as ${playlistName(answer.file)}`); }), 'The current song and everything that is up next'),
     'collect-new': () => {
         const what = collecting;
-        askName('New playlist', '', name => change('new', {name: name, add: what.add}).then(answer => { closeSheet(); toast(`Added ${what.name} to ${playlistName(answer.file)}`); }), what.name);
+        askName('New playlist', '', (name, here) => change('new', {name: name, add: what.add}).then(answer => { if (here()) closeSheet(); toast(`Added ${what.name} to ${playlistName(answer.file)}`); }), what.name);
     },
-    'rename-playlist': () => askName('Rename playlist', playlistName(opened.file), name => change('rename', {file: opened.file, name: name}).then(answer => openPlaylist(answer.file))),
+    'rename-playlist': () => {
+        const file = opened.file;
+        askName('Rename playlist', playlistName(file), (name, here) => change('rename', {file: file, name: name}).then(answer => here() && openPlaylist(answer.file)));
+    },
     'delete-playlist': () => {
-        const name = playlistName(opened.file);
-        busy(change('delete', {file: opened.file}).then(answer => { closeSheet(); toast(`Deleted ${name}`, () => undoPlaylist(answer.undo)); }));
+        const name = playlistName(opened.file), here = sameSheet();
+        busy(change('delete', {file: opened.file}).then(answer => { if (here()) closeSheet(); toast(`Deleted ${name}`, () => undoPlaylist(answer.undo)); }));
     },
     'all-listed': () => { opened.all = true; showPlaylist(true); },
     'back-to-playlist': () => showPlaylist(true),
@@ -855,8 +886,8 @@ document.addEventListener('click', event => {
     else if (data.playlist) openPlaylist(data.playlist);
     else if (data.collect) collect(JSON.parse(data.collect), data.name);
     else if (data.into) {
-        const what = collecting;
-        busy(change('add', {file: data.into, add: what.add}).then(() => { closeSheet(); toast(`Added ${what.name} to ${playlistName(data.into)}`); }));
+        const what = collecting, here = sameSheet();
+        busy(change('add', {file: data.into, add: what.add}).then(() => { if (here()) closeSheet(); toast(`Added ${what.name} to ${playlistName(data.into)}`); }));
     } else if (data.listed) openListed(Number(data.listed));
     else if (data.arrange) arrange(data.arrange, Number(data.index));
     else if (data.room) switchRoom(rooms[data.room]);

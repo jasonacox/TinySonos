@@ -145,7 +145,7 @@ input[type=range]::-moz-range-thumb { width: 30px; height: 30px; border: 0; bord
 
 .name { display: block; width: 100%; height: 60px; margin-top: 18px; padding: 0 18px; border: 0; border-radius: 18px; background: var(--card-on); color: inherit; font: inherit; font-size: 19px; -webkit-appearance: none; appearance: none; -webkit-user-select: text; user-select: text; }
 .name:focus { outline: none; box-shadow: 0 0 0 3px var(--accent); }
-#pin { z-index: 7; }
+#pin { z-index: 10; }      /* Above the message, whose Undo could need the PIN as well */
 .pin { max-width: 380px; text-align: center; }
 .pin p { min-height: 24px; margin-top: 8px; color: var(--muted); }
 #pin-dots { display: block; width: 100%; text-align: center; height: 40px; font-size: 32px; line-height: 40px; letter-spacing: 8px; }
