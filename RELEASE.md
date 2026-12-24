@@ -20,7 +20,16 @@ Ideas in rough order. Suggestions and pull requests are welcome.
 
 ---
 
-## v0.5.0 - Just Your Files (Current)
+## v0.5.1 - Playlist Fixes (Current)
+
+### 🐛 Fixed
+- **Security**: a playlist name with `..` could read text files outside of the playlist folder. Anyone on your network could do that, so please update.
+- Without `M3UPATH`, playlists come from the music folder now, as documented. Before, the page could stay without any music.
+- If the playlist folder is not available, the albums still are.
+
+---
+
+## v0.5.0 - Just Your Files
 
 ### ✨ New
 - **No Plex needed**: TinySonos reads your music folder and takes titles, artists, albums and covers from the files. It never changes them.

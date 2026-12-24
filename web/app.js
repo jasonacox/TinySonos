@@ -498,12 +498,12 @@ function openAlbum(key) {
 
 function openPlaylist(file) {
     const path = encodeURIComponent(file), name = playlistName(file);
-    api('showplaylist/' + path).then(songs => {
+    send('showplaylist/' + path).then(songs => {
         openSheet(`<h2>${esc(name)}</h2><p><small>${plural(songs.length, 'song')}</small></p>
             ${addButtons(`playlist/${path}`, name)}
             ${songs.slice(0, 200).map(song => `<div class="row">${text(song.title || fileName(song.path), [song.artist, songLength(song)].filter(Boolean).join(' \u00b7 '))}</div>`).join('')}
             ${songs.length > 200 ? `<p class="empty">and ${songs.length - 200} more</p>` : ''}`);
-    }).catch(() => toast('Could not open this playlist.'));
+    }).catch(quiet);
 }
 
 function openMore() {

@@ -2,6 +2,7 @@
 Tests for server.py over HTTP (no Sonos hardware needed).
 """
 
+import http.client
 import json
 import sys
 import threading
@@ -195,3 +196,48 @@ def test_events_stream_reports_state_changes(server):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+@pytest.mark.parametrize('route', ['/showplaylist/', '/playlist/'])
+@pytest.mark.parametrize('name', ['../secret.txt', '../secret.m3u', '%2e%2e/secret.m3u', 'x/../../secret.m3u', '{root}/secret.m3u',
+                                  'db.json', 'none.m3u', '', '..', 'a%00.m3u'])
+def test_only_playlists_of_the_folder_can_be_read(server, media, monkeypatch, route, name):
+    inside = media / 'lists'
+    inside.mkdir()
+    monkeypatch.setattr(server, 'M3UPATH', str(inside))
+    for file in ('secret.txt', 'secret.m3u'):
+        (media / file).write_text('#EXTM3U\n/secret\n')
+    (inside / 'db.json').write_text('{}\n/secret\n')
+    httpd, _ = serve(server, server.apihandler)
+    connection = http.client.HTTPConnection('127.0.0.1', httpd.server_port, timeout=5)
+    connection.request('GET', route + name.format(root=media))     # requests would clean up the path
+    assert json.loads(connection.getresponse().read()) == {'Error': 'Playlist not found'}
+    httpd.shutdown()
+    httpd.server_close()
+    assert server.adapter.get_queue_copy() == []
+
+
+def test_playlist_in_a_subfolder(server, media, get):
+    (media / 'more').mkdir()
+    (media / 'more' / 'x.m3u8').write_text('#EXTM3U\n#EXTINF:10,Artist - Deep\n/a b/1.mp3\n')
+    assert get('/showplaylist/more/x.m3u8')[0]['title'] == 'Deep'
+
+
+def test_missing_playlist_folder_leaves_the_albums(server, get, monkeypatch):
+    monkeypatch.setattr(server, 'M3UPATH', '/does/not/exist')
+    assert get('/playlists') == []
+    assert len(get('/albumlist/')) == 1
+
+
+def test_playlists_are_in_the_music_folder_by_default(monkeypatch, media):
+    sonos = MockSonos(song_duration=None)
+    monkeypatch.setenv('MEDIAPATH', str(media))
+    monkeypatch.delenv('M3UPATH', raising=False)
+    monkeypatch.setattr('src.discovery.find_coordinator', lambda: sonos)
+    monkeypatch.delitem(sys.modules, 'server', raising=False)
+    import server
+    try:
+        assert server.M3UPATH == str(media)
+    finally:
+        server.controller.stop()
+        sys.modules.pop('server', None)
