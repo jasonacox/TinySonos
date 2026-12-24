@@ -47,7 +47,7 @@ import soco # type: ignore
 from src.library import MusicFolder, URL_PREFIX
 from src.search import SongIndex
 
-BUILD = "0.5.0"  # Reads the music folder, no Plex needed
+BUILD = "0.5.1"  # Fixes for playlists
 
 # Defaults
 APIPORT = 8001
@@ -58,8 +58,8 @@ MAXPAYLOAD = 4000            # Reject payload if above this size
 DROPPREFIX = ["/media"]      # Optional - Omit media filename prefix(es)
 
 # Environment config
-M3UPATH = os.getenv("M3UPATH", MEDIAPATH) 
 MEDIAPATH = os.getenv("MEDIAPATH", MEDIAPATH)
+M3UPATH = os.getenv("M3UPATH", MEDIAPATH)
 MEDIAHOST = os.getenv("MEDIAHOST", None)
 # Where the albums come from: "folder" reads the music files, "plex" uses a Plex
 # export, "auto" uses a Plex export if there is one
@@ -353,6 +353,14 @@ if MEDIAHOST is None:
     MEDIAHOST = detect_ip_address()
 controller.mediahost = MEDIAHOST
 
+def find_m3u(name):
+    """ Returns the path of a playlist in M3UPATH, or None. Nothing outside of it, and no other files. """
+    path = os.path.normpath(os.path.join(M3UPATH, name))
+    inside = path.startswith(os.path.join(os.path.normpath(M3UPATH), ""))
+    if inside and path.lower().endswith((".m3u", ".m3u8")) and os.path.isfile(path):
+        return path
+    return None
+
 # Parse file contents of file with m3u or m3u8 extension
 #  Return array of dict {'length': None, 'title': None, 'path': None}
 def parse_m3u(m3u_file):
@@ -406,7 +414,13 @@ def list_m3u(path):
     ext = (".m3u",".m3u8")
     if path.endswith("/"):
         path = path[:-1]
-    for file in os.listdir(path):
+    try:
+        files = os.listdir(path)
+    except OSError as e:
+        # The albums do not depend on it
+        log.warning(f"The playlist folder is not available: {e}")
+        return m3u
+    for file in files:
         if file.lower().endswith(tuple(ext)):
             m3u.append(file)
     return m3u
@@ -825,14 +839,15 @@ class apihandler(BaseHTTPRequestHandler):
             # Return full playlist payload - file specified in URI
             playlistfile = self.path.split('/showplaylist/')[1]
             playlistfile = requests.utils.unquote(playlistfile)
-            playlist = parse_m3u("{}/{}".format(M3UPATH,playlistfile))
-            message = json.dumps(playlist)
+            path = find_m3u(playlistfile)
+            message = json.dumps(parse_m3u(path) if path else {"Error": "Playlist not found"})
         elif self.path.startswith('/playlist/'):
             # Load playlist into queue - file in URI
             # TODO: Add title and other details
             playlistfile = self.path.split('/playlist/')[1]
             playlistfile = requests.utils.unquote(playlistfile)
-            playlist = parse_m3u("{}/{}".format(M3UPATH,playlistfile))
+            path = find_m3u(playlistfile)
+            playlist = parse_m3u(path) if path else []
             songs = []
             for item in playlist:
                 songs.append(item)
@@ -864,7 +879,8 @@ class apihandler(BaseHTTPRequestHandler):
                 formatted_songs.append(song)
             
             adapter.enqueue_add_songs(formatted_songs, when)
-            message = json.dumps({"Response": "Added {} Songs".format(len(formatted_songs))})
+            message = json.dumps({"Response": "Added {} Songs".format(len(formatted_songs))} if path
+                                 else {"Error": "Playlist not found"})
         elif self.path.startswith('/addsong/'):
             # Load single song into queue - key in URI
             key = self.path.split('/addsong/')[1]
