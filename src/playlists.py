@@ -319,7 +319,7 @@ class Playlists:
     def undo(self, number: int) -> Dict:
         """Take back one removal, unless the playlist changed since"""
         with self._lock:
-            if number not in self._undo:
+            if type(number) is not int or number not in self._undo:
                 raise PlaylistError('This can no longer be undone')
             file, content, rev = self._undo[number]
             if rev is None:
@@ -411,7 +411,12 @@ class Playlists:
                 os.fsync(f.fileno())
             if new:
                 open(path, 'x').close()     # Fails if there is one
-            os.replace(temporary, path)
+            try:
+                os.replace(temporary, path)
+            except OSError:
+                if new and os.path.getsize(path) == 0:
+                    os.remove(path)     # Or the empty file would keep the name
+                raise
         try:
             self._do(write)
         except PlaylistError as e:

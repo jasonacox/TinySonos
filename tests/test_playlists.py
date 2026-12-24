@@ -485,6 +485,30 @@ def test_new_playlist_never_replaces_a_file(lists, monkeypatch):
     assert (lists.dir / 'Party.m3u8').read_bytes() == before
 
 
+def test_name_stays_free_if_saving_fails(lists, monkeypatch):
+    def fail(*args):
+        raise OSError('disk error')
+    monkeypatch.setattr(os, 'replace', fail)
+    with pytest.raises(PlaylistError, match='could not be saved'):
+        lists.create('Mine', [song('1')])
+    assert not (lists.dir / 'Mine.m3u8').exists()
+    monkeypatch.undo()
+    file = lists.create('Mine', [song('1')])['file']
+    before = (lists.dir / file).read_bytes()
+    monkeypatch.setattr(os, 'replace', fail)
+    with pytest.raises(PlaylistError, match='could not be saved'):
+        lists.add(file, [song('2')])
+    assert (lists.dir / file).read_bytes() == before
+
+
+@pytest.mark.parametrize('number', [[1], {'a': 1}, '1', None, True, 1.0])
+def test_undo_needs_a_number(lists, number):
+    file = lists.create('Mine', [song('1')])['file']
+    assert lists.delete(file)['undo'] == 1
+    with pytest.raises(PlaylistError, match='no longer be undone'):
+        lists.undo(number)
+
+
 def test_undo_of_delete_with_the_same_name_elsewhere(lists):
     lists.create('Rock', [song('1')])
     lists._others = lambda: ['Rock.m3u8']       # Another program made one meanwhile
