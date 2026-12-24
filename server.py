@@ -45,9 +45,11 @@ from soco.events import event_listener
 import soco # type: ignore
 
 from src.library import MusicFolder, URL_PREFIX
+from src.pin import Pin
+from src.playlists import Playlists, PlaylistError, find_m3u, list_m3u, read_m3u, song_path
 from src.search import SongIndex
 
-BUILD = "0.5.1"  # Fixes for playlists
+BUILD = "0.6.0"  # Playlists in the page
 
 # Defaults
 APIPORT = 8001
@@ -70,6 +72,9 @@ DROPPREFIX = [prefix.strip() for prefix in dropprefix_env.split(",") if prefix.s
 DEBUGMODE = os.getenv("DEBUGMODE", str(DEBUGMODE)).lower() in ("true", "1", "yes")
 
 DATAPATH = os.getenv("DATAPATH")
+PLAYLISTPATH = os.getenv("PLAYLISTPATH")    # For the playlists made in the page, otherwise in DATAPATH
+IN_CONTAINER = bool(os.getenv("TINYSONOS_CONTAINER"))  # Set by the Dockerfile
+pin = Pin(os.getenv("PIN"))
 
 def find_datapath():
     """Return a folder for what TinySonos has to remember, created if needed, or None"""
@@ -82,8 +87,12 @@ def find_datapath():
                 return path
         except OSError:
             pass
-    log.warning("No folder to write to, set DATAPATH. Until then, every start reads the whole music folder.")
+    if not find_datapath.warned:
+        find_datapath.warned = True
+        log.warning("No folder to write to, set DATAPATH. Until then, every start reads the whole music folder.")
     return None
+
+find_datapath.warned = False
 
 # Static Assets
 web_root = os.path.join(os.path.dirname(__file__), "web")
@@ -134,7 +143,6 @@ serverstats['timeout'] = 0
 serverstats['api'] = {}
 serverstats['ts'] = int(time.time())         # Timestamp for Now
 serverstats['start'] = int(time.time())      # Timestamp for Start 
-playlists = {}
 musicqueue = []     # Jukebox queue of music files
 zone = None         # Zone to use
 state = None
@@ -353,77 +361,86 @@ if MEDIAHOST is None:
     MEDIAHOST = detect_ip_address()
 controller.mediahost = MEDIAHOST
 
-def find_m3u(name):
-    """ Returns the path of a playlist in M3UPATH, or None. Nothing outside of it, and no other files. """
-    path = os.path.normpath(os.path.join(M3UPATH, name))
-    inside = path.startswith(os.path.join(os.path.normpath(M3UPATH), ""))
-    if inside and path.lower().endswith((".m3u", ".m3u8")) and os.path.isfile(path):
-        return path
-    return None
-
-# Parse file contents of file with m3u or m3u8 extension
-#  Return array of dict {'length': None, 'title': None, 'path': None}
-def parse_m3u(m3u_file):
-    with open(m3u_file, "r") as infile:
-        if m3u_file.lower().endswith(".m3u") or m3u_file.lower().endswith(".m3u8"):
-            line = infile.readline()
-            if not line.startswith("#EXTM3U"):
-                log.debug("File '{}' lacks '#EXTM3U' as first line".format(m3u_file))
-                return []
-        playlist = []
-        id = 0
-        song = {'id': id, 'length': None, 'title': None, 'path': None, 'album': None, 'artist': None, 'albumartist': None, 'skey': None, 'akey': None}
-        for line in infile:
-            line = line.strip()
-            if line.startswith("#EXTINF:"):  # song artist - title
-                length, title = line.split("#EXTINF:")[1].split(",", 1)
-                song['length'] = length
-                artist = None
-                if " - " in title:
-                    pak = title.split(" - ")
-                    artist=pak[0]
-                    title=pak[1]
-                song['title'] = title
-                song['artist'] = artist
-            elif line.startswith("#PLEX"): # Plex index keys
-                #PLEX ALBUM=33,SONG=38
-                vals = line.split(",")
-                song['akey'] = int(vals[0].split("=")[1])
-                song['skey'] = int(vals[1].split("=")[1])
-            elif line.startswith("#EXTALB:"): # album
-                album = line.split("#EXTALB:")[1]
-                song['album'] = album
-            elif line.startswith("#EXTART:"): # album artist
-                albumartist = line.split("#EXTART:")[1]
-                song['albumartist'] = albumartist
-            elif line.startswith("#"):
-                # Ignore comment lines
-                pass
-            elif len(line) != 0:
-                id = id + 1
-                song['path'] = line
-                # TODO: Restrict to only MEDIAPATH
-                playlist.append(song)
-                song = {'id': id, 'length': None, 'title': None, 'path': None, 'album': None, 'artist': None, 'albumartist': None, 'skey': None, 'akey': None}
-        return playlist
-
-# Scan path for m3u and m3u8 files
-#  Return array of playlist m3u files 
-def list_m3u(path):
-    m3u = []
-    ext = (".m3u",".m3u8")
-    if path.endswith("/"):
-        path = path[:-1]
+def playlist_folder():
+    """ Returns the folder for the playlists made in the page. Raises PlaylistError if they would not last. """
+    if PLAYLISTPATH:
+        folder = PLAYLISTPATH
+    else:
+        data = find_datapath()
+        if data is None:
+            raise PlaylistError("TinySonos has no folder to write to. Set DATAPATH.")
+        if data == "/data" and IN_CONTAINER and not os.path.ismount(data):
+            # It works, but the next update of the container would delete them
+            raise PlaylistError("To keep playlists, add -v tinysonos:/data to the docker run command.")
+        folder = os.path.join(data, "playlists")
     try:
-        files = os.listdir(path)
-    except OSError as e:
-        # The albums do not depend on it
-        log.warning(f"The playlist folder is not available: {e}")
-        return m3u
-    for file in files:
-        if file.lower().endswith(tuple(ext)):
-            m3u.append(file)
-    return m3u
+        os.makedirs(folder, exist_ok=True)
+    except OSError:
+        pass
+    if not os.access(folder, os.W_OK):
+        raise PlaylistError("TinySonos may not write to its playlist folder, %s." % folder)
+    return folder
+
+playlists = Playlists(playlist_folder, MEDIAPATH, lambda: list_m3u(M3UPATH),
+                      lambda: sse_broadcast('playlists_changed', {}))
+
+def find_playlist(name):
+    """ Returns the path of a playlist, made in the page or in M3UPATH, or None """
+    return playlists.path(name) or find_m3u(M3UPATH, name)
+
+def song_for_queue(song):
+    """ Add what the queue needs to a song with a path on the music server """
+    akey = song.get('akey')
+    cover = akey and controller.has_cover(akey)
+    return {**song, 'path': "http://%s:%d%s" % (MEDIAHOST, MEDIAPORT, requests.utils.quote(song['path'])),
+            'album_art': "http://%s:%d/album-art/%s.png" % (MEDIAHOST, MEDIAPORT, akey) if cover else None}
+
+def library_song(key):
+    """ Returns a song of the library for the queue, or None """
+    albumkey = db_songkey.get(key, [None])[0]
+    album = db.get(str(albumkey), {})
+    item = next((track for track in album.get('tracks', {}).values() if track.get('key') == key), None)
+    if item is None:
+        return None
+    return song_for_queue({
+        'id': item['key'], 'title': item['song'], 'artist': item['artist'], 'length': item['length'],
+        'album': album['title'], 'akey': albumkey, 'skey': key,
+        # One slash, or the controller does not recognize the file when Sonos asks for it
+        'path': '/' + item['path'][0].lstrip('/')})
+
+def songs_for_playlist(what):
+    """ Returns the songs that a request names, as {"song": key}, {"album": key}, {"queued": qid}, {"queue": true} or {"playlist": file} """
+    if not isinstance(what, dict) or len(what) != 1:
+        raise PlaylistError("Nothing to add")
+    kind, key = next(iter(what.items()))
+    songs = []
+    if kind == 'song':
+        songs = [library_song(str(key))]
+    elif kind == 'album' and str(key) in db:
+        songs = adapter.get_album_songs(str(key))
+    elif kind == 'queued':
+        songs = [song for song in adapter.get_queue_copy() if song.get('qid') == key]
+    elif kind == 'queue':
+        songs = [adapter.get_playing_copy()] + adapter.get_queue_copy()
+    elif kind == 'playlist':
+        path = find_playlist(str(key))
+        songs = read_m3u(path, MEDIAPATH) if path else []
+    songs = [{**song, 'path': song_path(song['path']) if kind != 'playlist' else song['path']}
+             for song in songs if song and song.get('path')]
+    if not songs:
+        raise PlaylistError("The queue is empty" if kind == 'queue' else "This music was not found")
+    return songs
+
+# Changes of playlists: what each request does with its JSON data
+PLAYLIST_CHANGES = {
+    '/playlists/new': lambda data: playlists.create(data.get('name'), songs_for_playlist(data['add']) if data.get('add') else []),
+    '/playlists/add': lambda data: playlists.add(data.get('file'), songs_for_playlist(data.get('add'))),
+    '/playlists/rename': lambda data: playlists.rename(data.get('file'), data.get('name')),
+    '/playlists/delete': lambda data: playlists.delete(data.get('file')),
+    '/playlists/remove': lambda data: playlists.remove(data.get('file'), data.get('rev'), data.get('index')),
+    '/playlists/move': lambda data: playlists.move(data.get('file'), data.get('rev'), data.get('index'), data.get('to')),
+    '/playlists/undo': lambda data: playlists.undo(data.get('id')),
+}
 
 
 # Handlers
@@ -525,6 +542,48 @@ class apihandler(BaseHTTPRequestHandler):
         except Exception as e:
             # Log other exceptions normally
             log.error(f"Error handling request: {e}")
+
+    def do_POST(self):
+        """Change playlists. Everything that changes files is a POST request with JSON."""
+        serverstats['posts'] += 1
+        status, answer = self.change()
+        if "Error" in answer:
+            serverstats['errors'] += 1
+        payload = json.dumps(answer).encode()
+        self.send_response(status)
+        self.send_header('Content-type', 'application/json')
+        self.send_header('Content-Length', str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def change(self):
+        """Carry out a POST request; returns (status, answer)"""
+        length = self.headers.get('Content-Length', '')
+        if not length.isdigit() or int(length) > MAXPAYLOAD:
+            return 413, {"Error": "The request is too large or has no length"}
+        body = self.rfile.read(int(length))
+        # Other websites can not send JSON here, because browsers ask first
+        if self.headers.get_content_type() != 'application/json':
+            return 415, {"Error": "The request must be JSON"}
+        action = PLAYLIST_CHANGES.get(self.path)
+        if action is None:
+            return 404, {"Error": "Not found"}
+        refused = pin.refuse(self.headers.get('X-TinySonos-PIN'), self.client_address[0])
+        if refused:
+            return 403, {"Error": refused, "pin": True}
+        try:
+            data = json.loads(body)
+            if not isinstance(data, dict):
+                raise ValueError
+        except ValueError:
+            return 400, {"Error": "The request is not valid"}
+        try:
+            return 200, {"Response": "OK", **action(data)}
+        except PlaylistError as e:
+            return 409, {"Error": str(e)}
+        except Exception as e:
+            log.error(f"Error changing playlists: {type(e).__name__} {e}")
+            return 500, {"Error": "The playlist could not be changed"}
 
     def do_GET(self):
         global musicqueue, zone, sonos, shuffle, repeat, state, stop, playing
@@ -833,82 +892,62 @@ class apihandler(BaseHTTPRequestHandler):
         elif self.path=='/playing':
             message = json.dumps(adapter.get_playing_copy())
         elif self.path == '/listm3u' or self.path == '/playlists':
-            # List all m3u files in M3UPATH
-            message = json.dumps(list_m3u(M3UPATH))
+            # Names of all playlist files
+            message = json.dumps(sorted(set(playlists.files() + list_m3u(M3UPATH))))
+        elif self.path == '/playlists/status':
+            # All playlists, and whether they can be changed
+            own, others = set(playlists.files()), set(list_m3u(M3UPATH))
+            problem = playlists.problem() if pin.valid else "The PIN must have 4 to 12 digits."
+            message = json.dumps({"playlists": [{"file": file, "editable": file in own and not problem}
+                                                for file in sorted(own | others)],
+                                  "editing": not problem, "problem": problem, "pin": pin.needed})
+        elif self.path.startswith('/playlists/show/'):
+            # One playlist, with what the page needs to change it
+            playlistfile = requests.utils.unquote(self.path.split('/playlists/show/')[1])
+            try:
+                if playlistfile in playlists.files():
+                    shown = {**playlists.read(playlistfile), "editable": pin.valid}
+                else:
+                    path = find_m3u(M3UPATH, playlistfile)
+                    shown = {"songs": read_m3u(path, MEDIAPATH), "editable": False} if path else {"Error": "Playlist not found"}
+                for song in shown.get("songs", []):
+                    song["known"] = str(song["skey"]) in db_songkey
+                message = json.dumps(shown)
+            except (PlaylistError, OSError) as e:
+                log.warning(f"Playlist not read: {e}")
+                message = json.dumps({"Error": "The playlist could not be read"})
         elif self.path.startswith('/showplaylist/'):
             # Return full playlist payload - file specified in URI
             playlistfile = self.path.split('/showplaylist/')[1]
             playlistfile = requests.utils.unquote(playlistfile)
-            path = find_m3u(playlistfile)
-            message = json.dumps(parse_m3u(path) if path else {"Error": "Playlist not found"})
+            path = find_playlist(playlistfile)
+            message = json.dumps(read_m3u(path, MEDIAPATH) if path else {"Error": "Playlist not found"})
         elif self.path.startswith('/playlist/'):
             # Load playlist into queue - file in URI
             # TODO: Add title and other details
             playlistfile = self.path.split('/playlist/')[1]
             playlistfile = requests.utils.unquote(playlistfile)
-            path = find_m3u(playlistfile)
-            playlist = parse_m3u(path) if path else []
-            songs = []
-            for item in playlist:
-                songs.append(item)
+            path = find_playlist(playlistfile)
+            songs = read_m3u(path, MEDIAPATH) if path else []
             
             # Controller handles shuffle internally based on current setting
             should_shuffle = adapter.shuffle
             if should_shuffle:
                 random.shuffle(songs)
             
-            # Build song list for controller
-            formatted_songs = []
-            for item in songs:
-                song = {}
-                song['id'] = item['id']
-                song['title'] = item['title']
-                song['artist'] = item['artist']
-                song['length'] = item['length']
-                song['album'] = item['album']
-                song['albumartist'] = item['albumartist']
-                song['path'] = "http://%s:%d%s" % (MEDIAHOST,
-                    MEDIAPORT, requests.utils.quote(item['path']))
-                album_art = None
-                if item['akey'] and controller.has_cover(item['akey']):
-                    album_art = "http://%s:%d/album-art/%s.png" % (MEDIAHOST,
-                        MEDIAPORT, item['akey'])
-                song['album_art'] = album_art
-                song['akey'] = item['akey']
-                song['skey'] = item['skey']
-                formatted_songs.append(song)
-            
+            formatted_songs = [song_for_queue(song) for song in songs]
             adapter.enqueue_add_songs(formatted_songs, when)
             message = json.dumps({"Response": "Added {} Songs".format(len(formatted_songs))} if path
                                  else {"Error": "Playlist not found"})
         elif self.path.startswith('/addsong/'):
             # Load single song into queue - key in URI
             key = self.path.split('/addsong/')[1]
-            albumtracks = db.get(str(db_songkey.get(key, [None])[0]), {}).get('tracks', {})
-            item = next((track for track in albumtracks.values() if track.get('key') == key), None)
-            if item is None:
+            song = library_song(key)
+            if song is None:
                 message = json.dumps({"Error": f"Song {key} not found"})
             else:
-                log.debug(item)
-                song = {}
-                song['id'] = item['key']
-                song['title'] = item['song']
-                song['artist'] = item['artist']
-                song['length'] = item['length']
-                song['album'] = db[str(db_songkey[key][0])]['title']
-                # One slash, or the controller does not recognize the file when Sonos asks for it
-                song['path'] = "http://%s:%d/%s" % (MEDIAHOST,
-                    MEDIAPORT, requests.utils.quote(item['path'][0].lstrip('/')))
-                album_art = None
-                song['akey'] = db_songkey[key][0]
-                song['skey'] = key
-                if song['akey'] and controller.has_cover(song['akey']):
-                    album_art = "http://%s:%d/album-art/%s.png" % (MEDIAHOST,
-                        MEDIAPORT, song['akey'])
-                song['album_art'] = album_art
-            
+                log.debug(song)
                 adapter.enqueue_add_songs([song], when)
-            
                 message = json.dumps({"Response": "Added 1 Song"})
         elif self.path.startswith('/playfile/'):
             # Load single song into queue - file in URI

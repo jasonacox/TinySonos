@@ -5,7 +5,6 @@
 Ideas in rough order. Suggestions and pull requests are welcome.
 
 ### Next
-- [ ] **Playlists in the page**: create, rename, sort and delete them, and save the queue as one
 - [ ] **Upload music in the page**
 - [ ] **Keep the queue** when TinySonos restarts or is updated
 
@@ -16,11 +15,29 @@ Ideas in rough order. Suggestions and pull requests are welcome.
 
 ### Under Consideration
 - [ ] Move the web server to FastAPI, with generated API documentation
-- [ ] Optional password for the web page and API
+- [ ] Optional password for the web page and the rest of the API
 
 ---
 
-## v0.5.1 - Playlist Fixes (Current)
+## v0.6.0 - Your Playlists (Current)
+
+### ✨ New
+- **Playlists in the page**: create, rename, sort and delete them, add any song, album or playlist, and save the queue as one. Removing and deleting can be undone.
+- They are normal M3U files in the `tinysonos` volume, or in `PLAYLISTPATH`. Playlists of other programs are played as before and never changed.
+- **Optional PIN**: set `PIN` to 4 to 12 digits to ask for it before playlists are changed. Playing music never needs it.
+- Playlist files can have paths relative to the playlist, no `#EXTM3U` line, and older text encodings.
+
+### 🐛 Fixed
+- A title with ` - ` in a playlist lost everything after it, such as `Song - Live`.
+
+### 🔧 API and Settings
+- `/playlists/status` and `/playlists/show/{name}` tell what can be changed. Changes are `POST` requests with JSON, see [API.md](API.md).
+- The event `playlists_changed` tells open pages about changes.
+- With Docker, `-v tinysonos:/data` is needed to make playlists. Without it they would be gone after an update, so the page does not offer it.
+
+---
+
+## v0.5.1 - Playlist Fixes
 
 ### 🐛 Fixed
 - **Security**: a playlist name with `..` could read text files outside of the playlist folder. Anyone on your network could do that, so please update.

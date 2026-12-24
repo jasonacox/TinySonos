@@ -268,6 +268,10 @@ class ControllerAdapter:
         """Get copy of queue"""
         return self.controller.get_queue()
     
+    def get_album_songs(self, album_id: str) -> List[Dict]:
+        """Get the songs of an album as they would be queued"""
+        return self.controller.get_album_songs(album_id)
+    
     def get_playing_copy(self) -> Dict:
         """Get copy of playing song"""
         return self.controller.get_playing()

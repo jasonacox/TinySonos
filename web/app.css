@@ -128,6 +128,8 @@ input[type=range]::-moz-range-thumb { width: 30px; height: 30px; border: 0; bord
 .switch[aria-checked=true] { background: var(--accent); }
 .switch[aria-checked=true]::after { left: 37px; }
 .busy { opacity: .5; pointer-events: none; }
+.bar.lists { margin: 20px 0 10px; }
+.actions button:disabled { opacity: .35; }
 
 /* Album, playlist and menu */
 .cover { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 5; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(0, 0, 0, .65); }
@@ -140,6 +142,15 @@ input[type=range]::-moz-range-thumb { width: 30px; height: 30px; border: 0; bord
 .actions .main { background: var(--accent); color: var(--on-accent); }
 .menu { display: grid; grid-gap: 10px; margin: 18px 0; }
 .menu button, .menu a { display: flex; flex-direction: column; justify-content: center; text-align: left; border-radius: 18px; padding: 10px 20px; color: inherit; text-decoration: none; background: var(--card); }
+
+.name { display: block; width: 100%; height: 60px; margin-top: 18px; padding: 0 18px; border: 0; border-radius: 18px; background: var(--card-on); color: inherit; font: inherit; font-size: 19px; -webkit-appearance: none; appearance: none; -webkit-user-select: text; user-select: text; }
+.name:focus { outline: none; box-shadow: 0 0 0 3px var(--accent); }
+#pin { z-index: 7; }
+.pin { max-width: 380px; text-align: center; }
+.pin p { min-height: 24px; margin-top: 8px; color: var(--muted); }
+#pin-dots { display: block; width: 100%; text-align: center; height: 40px; font-size: 32px; line-height: 40px; letter-spacing: 8px; }
+.pad { display: grid; grid-template-columns: 1fr 1fr 1fr; grid-gap: 10px; }
+.pad button { display: flex; align-items: center; justify-content: center; min-height: 64px; border-radius: 20px; background: var(--card-on); font-size: 25px; font-weight: 600; }
 
 /* Wall view */
 #wall { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 6; width: 100%; padding: 6vmin; display: flex; align-items: center; text-align: left; background: linear-gradient(150deg, var(--deep), var(--bg) 85%); }

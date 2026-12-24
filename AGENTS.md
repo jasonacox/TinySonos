@@ -88,6 +88,8 @@ TinySonos/
 │   ├── zone.py         # Zone keeper (missing and moved speakers)
 │   ├── search.py       # Song search
 │   ├── library.py      # Reads the music folder
+│   ├── playlists.py    # Reads M3U files, keeps the playlists made in the page
+│   ├── pin.py          # Optional PIN for changes
 │   ├── adapter.py      # Backward compatibility bridge
 │   └── commands.py     # Command system
 ├── web/
@@ -122,6 +124,11 @@ TinySonos/
 - Compares the zone with the Sonos groups
 - Returns a plan; the controller carries it out
 - **NEVER** controls speakers or changes state itself
+
+**playlists.py:**
+- Changes only the playlists in its own folder, and writes complete files
+- Changes are `POST` requests with JSON, checked by `pin.py`; reading and playing stay `GET` and open
+- **NEVER** changes files of other programs
 
 **adapter.py:**
 - API translation

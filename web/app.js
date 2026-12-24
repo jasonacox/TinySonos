@@ -24,7 +24,9 @@ let external = false;       // Something is playing that is not our current song
 let otherApp = false;       // ... and it comes from another app
 let lastOurs = {};
 let rooms = [];
-let albums = null, recent = [], playlists = [];     // albums is null until loaded
+let albums = null, recent = [];     // albums is null until loaded
+let playlists = [];         // {file, editable}
+let editing = {on: false, problem: ''};      // Whether playlists can be changed here, and why not
 let library = {scanning: false, songs: 0, done: 0, total: 0, error: ''};
 let libraryMoved = 0;       // Time when the list changed by itself
 let tab = 'music';
@@ -122,6 +124,66 @@ function send(path) {
     });
 }
 const quiet = () => {};     // For send(): the user has been told already
+
+// Change a playlist. Asks for the PIN if the server wants one.
+let pin = '';
+const PIN_TIME = 10 * 60;       // Seconds until it has to be entered again, on a screen that everybody uses
+function change(action, data) {
+    const request = fetch('/playlists/' + action, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-TinySonos-PIN': pin},
+        body: JSON.stringify(data)
+    }).then(response => response.json());
+    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 15000));
+    return Promise.race([request, timeout]).catch(error => {
+        console.error(action, error);
+        toast('That did not work. Please try again.');
+        throw error;
+    }).then(answer => {
+        if (answer.pin) {
+            const wrong = pin ? answer.Error : '';
+            pin = '';
+            return askPin(wrong).then(() => change(action, data));
+        }
+        if (pin) {
+            clearTimeout(change.timer);
+            change.timer = setTimeout(() => { pin = ''; }, PIN_TIME * 1000);
+        }
+        if (answer.Error) {
+            toast(answer.Error);
+            throw new Error(answer.Error);
+        }
+        return answer;
+    });
+}
+
+let digits = '', pinDone = null;
+function showDigits() {
+    $('pin-dots').textContent = '\u2022'.repeat(digits.length);
+    $('pin-ok').disabled = digits.length < 4;
+}
+function askPin(message) {
+    digits = '';
+    showDigits();
+    $('pin-text').textContent = message;
+    $('pin').hidden = false;
+    $('pin-body').focus();
+    return new Promise((resolve, reject) => { pinDone = {resolve: resolve, reject: reject}; });
+}
+function closePin(ok) {
+    if (!pinDone || ok && digits.length < 4) return;
+    pin = ok ? digits : '';
+    digits = '';
+    showDigits();
+    $('pin').hidden = true;
+    const done = pinDone;
+    pinDone = null;
+    if (ok) done.resolve(); else done.reject(new Error('cancelled'));
+}
+function typeDigit(key) {
+    digits = key === 'delete' ? digits.slice(0, -1) : (digits + key).slice(0, 12);
+    showDigits();
+}
 
 let failures = 0;
 function reachable(ok) {
@@ -341,17 +403,30 @@ function stepVolume(step) {
 let libraryKey = '';
 function loadLibrary() {
     // One after the other: the album list makes the server look for new album data
-    return api('albumlist/').then(all => Promise.all([all, api('albums/recent'), api('playlists')])).then(([all, latest, lists]) => {
-        const key = JSON.stringify([all, latest.map(album => album.key), lists]);
+    return api('albumlist/').then(all => Promise.all([all, api('albums/recent'), loadPlaylists()])).then(([all, latest]) => {
+        const key = JSON.stringify([all, latest.map(album => album.key)]);
         if (key === libraryKey) return;     // Nothing new, so do not disturb the list
         libraryKey = key;
-        playlists = lists.sort((a, b) => a.localeCompare(b));
         recent = latest.slice(0, 12);
         albums = all.sort((a, b) => String(a.title).localeCompare(String(b.title)));
         if (albums.length) libraryMoved = Date.now();
         songs.for = '';         // Search the new library, if there is a search
         find();
     }).catch(quiet);        // Tried again by the timer below
+}
+
+let playlistsKey = '';
+function loadPlaylists() {
+    return api('playlists/status').then(status => {
+        const key = JSON.stringify(status);
+        if (key === playlistsKey) return;
+        playlistsKey = key;
+        playlists = status.playlists.sort((a, b) => a.file.localeCompare(b.file));
+        editing = {on: status.editing, problem: status.problem};
+        if (!albums) return;        // Drawn together with them
+        libraryMoved = Date.now();
+        showLibrary();
+    }).catch(quiet);
 }
 
 // Reading a large music folder for the first time takes a while: say how far it is
@@ -418,10 +493,12 @@ let matching = [];      // Albums in the list, of which the first ones are drawn
 function showLibrary() {
     const typed = $('find').value.trim(), wanted = fold(typed), words = wanted.split(' ');
     const has = value => { const folded = fold(value); return words.every(word => folded.indexOf(word) >= 0); };
-    const lists = playlists.filter(file => has(playlistName(file)));
+    const lists = playlists.filter(list => has(playlistName(list.file)));
     matching = (albums || []).filter(album => has(`${album.title} ${album.artist}`));
     let html = '';
-    if (lists.length) html += `<h2>Playlists</h2><div class="tiles">${lists.map(file => `<button class="tile" data-playlist="${esc(file)}">${icon('list')}<span>${esc(playlistName(file))}</span></button>`).join('')}</div>`;
+    const create = editing.on && !wanted && albums !== null;
+    if (lists.length || create) html += `<div class="bar lists"><h2>Playlists</h2>${create ? `<button class="chip" id="new-playlist">${icon('plus')}New playlist</button>` : ''}</div>`;
+    if (lists.length) html += `<div class="tiles">${lists.map(list => `<button class="tile" data-playlist="${esc(list.file)}">${icon('list')}<span>${esc(playlistName(list.file))}</span></button>`).join('')}</div>`;
     if (!wanted && recent.length && matching.length > recent.length) html += `<h2>Recently added</h2><div class="albums">${albumTiles(recent)}</div>`;
     if (songs.list.length) html += foundSongs();        // The previous ones stay until the new ones are here
     if (matching.length) html += `<h2>${wanted ? 'Albums' : 'All albums'}</h2><div class="albums" id="all-albums"></div>`;
@@ -462,16 +539,18 @@ const closeSheet = () => { $('sheet').hidden = true; };
 const text = (title, detail) => `<div class="text"><b>${esc(title)}</b><small>${esc(detail)}</small></div>`;
 const songLength = song => toSeconds(song.length) ? clockTime(toSeconds(song.length)) : '';
 
-const addButtons = (path, name, more) => `<div class="actions">
+// what names the music for a playlist, see songs_for_playlist() in server.py
+const addButtons = (path, name, what, more) => `<div class="actions">
     <button class="main" data-add="${esc(path)}?when=now" data-name="${esc(name)}" data-done="Playing">Play now</button>
     <button data-add="${esc(path)}?when=next" data-name="${esc(name)}" data-done="Up next:">Play next</button>
     <button data-add="${esc(path)}" data-name="${esc(name)}">Add to queue</button>
-    ${more || '<button data-close>Close</button>'}</div>`;
+    ${collectButton(what, name)}${more || ''}<button class="full" data-close>Close</button></div>`;
+const collectButton = (what, name) => editing.on ? `<button data-collect="${esc(JSON.stringify(what))}" data-name="${esc(name)}">Add to playlist</button>` : '';
 
 // What to do with a song from the library
 function openSong(song) {
     openSheet(`<h2>${esc(song.name)}</h2><p><small>${esc(song.detail)}</small></p>
-        ${addButtons('addsong/' + encodeURIComponent(song.song), song.name, `<button data-album="${esc(song.from)}">Open album</button><button class="full" data-close>Close</button>`)}`);
+        ${addButtons('addsong/' + encodeURIComponent(song.song), song.name, {song: song.song}, `<button data-album="${esc(song.from)}">Open album</button>`)}`);
 }
 
 // What to do with a song that is in the queue
@@ -484,6 +563,7 @@ function openQueued(qid) {
         <button data-edit="next" data-qid="${qid}">Play next</button>
         <button data-edit="last" data-qid="${qid}">Move to the end</button>
         <button data-edit="remove" data-qid="${qid}">Remove</button>
+        ${collectButton({queued: qid}, name)}
         <button class="full" data-close>Close</button></div>`);
 }
 
@@ -491,19 +571,107 @@ function openAlbum(key) {
     api('album/' + key).then(album => {
         const songs = Object.keys(album.tracks).sort((a, b) => a - b).map(number => album.tracks[number]);
         openSheet(`<div class="album-head"><div class="square">${cover(album.thumbfile)}</div><div><h2>${esc(album.title)}</h2><p><small>${esc(album.artist)} \u00b7 ${plural(songs.length, 'song')}</small></p></div></div>
-            ${addButtons(`albumadd/${key}`, album.title)}
+            ${addButtons(`albumadd/${key}`, album.title, {album: key})}
             ${songs.map(song => `<div class="row"><button class="open" data-song="${esc(song.key)}" data-name="${esc(song.song)}" data-detail="${esc([song.artist || album.artist, album.title].filter(Boolean).join(' \u00b7 '))}" data-from="${esc(key)}">${text(song.song, songLength(song))}</button><button class="round" data-add="addsong/${esc(song.key)}" data-name="${esc(song.song)}" data-stay aria-label="Add ${esc(song.song)}">${icon('plus')}</button></div>`).join('')}`);
     }).catch(() => toast('Could not open this album.'));
 }
 
-function openPlaylist(file) {
-    const path = encodeURIComponent(file), name = playlistName(file);
-    send('showplaylist/' + path).then(songs => {
-        openSheet(`<h2>${esc(name)}</h2><p><small>${plural(songs.length, 'song')}</small></p>
-            ${addButtons(`playlist/${path}`, name)}
-            ${songs.slice(0, 200).map(song => `<div class="row">${text(song.title || fileName(song.path), [song.artist, songLength(song)].filter(Boolean).join(' \u00b7 '))}</div>`).join('')}
-            ${songs.length > 200 ? `<p class="empty">and ${songs.length - 200} more</p>` : ''}`);
-    }).catch(quiet);
+// ---------------------------------------------------------------------------
+// Playlists
+// ---------------------------------------------------------------------------
+
+const LISTED = 200;         // Songs of a playlist that are shown at first
+let opened = null;          // The playlist in the sheet: file, editable, rev, songs, all
+let collecting = null;      // Music that is about to be added to a playlist: add, name
+
+function loadPlaylist(file) {
+    return send('playlists/show/' + encodeURIComponent(file)).then(list => {
+        opened = Object.assign({file: file, all: !!opened && opened.file === file && opened.all, scroll: 0}, list);
+    });
+}
+const openPlaylist = file => loadPlaylist(file).then(() => showPlaylist()).catch(quiet);
+
+function showPlaylist(stay) {
+    const name = playlistName(opened.file), songs = opened.songs, shown = opened.all ? songs : songs.slice(0, LISTED);
+    const scroll = stay ? opened.scroll : 0;
+    const change = opened.editable ? '<button id="rename-playlist">Rename</button><button id="delete-playlist">Delete</button>' : '';
+    openSheet(`<h2>${esc(name)}</h2><p><small>${plural(songs.length, 'song')}${editing.on && !opened.editable ? '. Made by another program. To change it, add it to a new playlist.' : ''}</small></p>
+        ${songs.length ? addButtons('playlist/' + encodeURIComponent(opened.file), name, {playlist: opened.file}, change)
+            : `<div class="empty"><b>No songs yet</b>Open a song or an album and choose \u201cAdd to playlist\u201d.</div><div class="actions">${change}<button class="full" data-close>Close</button></div>`}
+        ${shown.map((song, i) => listedRow(song, i)).join('')}
+        ${shown.length < songs.length ? `<button class="chip wide" id="all-listed">Show all ${songs.length} songs</button>` : ''}`);
+    $('sheet-body').scrollTop = scroll;
+}
+
+const listedName = song => song.title || fileName(song.path);
+const listedRow = (song, i) => {
+    const row = text(listedName(song), [song.artist, songLength(song)].filter(Boolean).join(' \u00b7 '));
+    return `<div class="row">${opened.editable || song.known ? `<button class="open" data-listed="${i}">${row}</button>` : row}</div>`;
+};
+
+// What to do with a song that is in a playlist
+function openListed(index) {
+    const song = opened.songs[index], last = opened.songs.length - 1;
+    if (!$('back-to-playlist')) opened.scroll = $('sheet-body').scrollTop;
+    const button = (action, label, off) => `<button data-arrange="${action}" data-index="${index}"${off ? ' disabled' : ''}>${label}</button>`;
+    const path = 'addsong/' + encodeURIComponent(song.skey), name = listedName(song);
+    openSheet(`<h2>${esc(name)}</h2><p><small>${esc([song.artist, `${index + 1} of ${last + 1} in ${playlistName(opened.file)}`].filter(Boolean).join(' \u00b7 '))}</small></p><div class="actions">
+        ${song.known ? `<button class="main" data-add="${esc(path)}?when=now" data-name="${esc(name)}" data-done="Playing">Play now</button>
+        <button data-add="${esc(path)}" data-name="${esc(name)}">Add to queue</button>` : ''}
+        ${opened.editable ? button('up', 'Move up', !index) + button('down', 'Move down', index === last) + button('first', 'Move to the top', !index) + button('last', 'Move to the end', index === last) + button('remove', 'Remove') : ''}
+        <button${opened.editable ? '' : ' class="full"'} id="back-to-playlist">Back to playlist</button></div>`);
+}
+
+function arrange(action, index) {
+    const file = opened.file, name = listedName(opened.songs[index]), last = opened.songs.length - 1;
+    const data = {file: file, rev: opened.rev, index: index};
+    const to = {up: index - 1, down: index + 1, first: 0, last: last}[action];
+    const scroll = opened.scroll;
+    const show = () => { opened.scroll = scroll; };
+    busy((action === 'remove' ? change('remove', data) : change('move', Object.assign({to: to}, data)))
+        .then(answer => loadPlaylist(file).then(() => {
+            show();
+            if (action !== 'remove') return openListed(to);
+            showPlaylist(true);
+            toast(`Removed ${name}`, () => undoPlaylist(answer.undo));
+        }))
+        // Another screen can have changed it: show what is there now
+        .catch(error => error.message === 'cancelled' ? null : loadPlaylist(file).then(() => { show(); showPlaylist(true); }, closeSheet)));
+}
+
+const undoPlaylist = id => change('undo', {id: id}).then(answer => {
+    toast(`${playlistName(answer.file)} is as before`);
+    if (!$('sheet').hidden && opened && opened.file === answer.file) openPlaylist(answer.file);
+}).catch(quiet);
+
+// The sheet takes no taps until the change is done
+function busy(work) {
+    $('sheet-body').classList.add('busy');
+    return work.catch(quiet).then(() => $('sheet-body').classList.remove('busy'));
+}
+
+// Choose the playlist that gets this music
+function collect(add, name) {
+    collecting = {add: add, name: name};
+    const own = playlists.filter(list => list.editable && list.file !== add.playlist);
+    openSheet(`<h2>Add to playlist</h2><p><small>${esc(name)}</small></p><div class="menu">
+        <button id="collect-new">New playlist\u2026</button>
+        ${own.map(list => `<button data-into="${esc(list.file)}">${esc(playlistName(list.file))}</button>`).join('')}
+        </div><div class="actions"><button class="full" data-close>Close</button></div>`);
+}
+
+function askName(title, name, done, detail) {
+    openSheet(`<form id="name-form"><h2>${esc(title)}</h2>${detail ? `<p><small>${esc(detail)}</small></p>` : ''}
+        <input class="name" id="name" aria-label="Name of the playlist" placeholder="Name" maxlength="80" autocomplete="off" enterkeyhint="done" value="${esc(name)}">
+        <div class="actions"><button type="button" data-close>Cancel</button><button type="submit" class="main">Save</button></div></form>`);
+    $('name-form').addEventListener('submit', event => {
+        event.preventDefault();
+        const typed = $('name').value.trim();
+        if (!typed) return $('name').focus();
+        $('name').blur();       // Hide the keyboard
+        busy(done(typed));
+    });
+    $('name').focus();
 }
 
 function openMore() {
@@ -513,7 +681,7 @@ function openMore() {
         <button data-send="rescan" data-say="Speakers checked">Look for speakers</button>
         <button data-send="loaddb" data-say="Looking for new music">Look for new music<small>${library.songs ? library.songs.toLocaleString() + ' songs in ' + library.albums.toLocaleString() + ' albums' : ''}</small></button>
         <a href="classic.html">Classic page</a>
-        </div><div class="actions"><button data-close>Close</button></div>`);
+        </div>${editing.problem ? `<p><small>Playlists can not be changed here. ${esc(editing.problem)}</small></p>` : ''}<div class="actions"><button data-close>Close</button></div>`);
 }
 
 // ---------------------------------------------------------------------------
@@ -540,7 +708,7 @@ function showQueue(songs, own) {
     const time = minutes > 90 ? `${Math.round(minutes / 60)} hours` : plural(minutes, 'minute');
     const scroll = $('queue').scrollTop, drawn = $('queue-list') ? $('queue-list').children.length : 0;
     $('queue').innerHTML = songs.length
-        ? `<div class="bar"><h2>${plural(songs.length, 'song')}${minutes ? ', ' + time : ''}</h2><button class="chip" id="clear">Clear</button></div><div id="queue-list"></div>`
+        ? `<div class="bar"><h2>${plural(songs.length, 'song')}${minutes ? ', ' + time : ''}</h2>${editing.on ? '<button class="chip" id="save-queue">Save as playlist</button>' : ''}<button class="chip" id="clear">Clear</button></div><div id="queue-list"></div>`
         : '<div class="empty"><b>Nothing queued</b>Add an album or a playlist and it plays right away.</div><button class="chip" data-tab="music">Find music</button>';
     do drawSongs(); while ($('queue-list') && $('queue-list').children.length < Math.min(drawn, songs.length));
     $('queue').scrollTop = scroll;
@@ -646,6 +814,21 @@ const buttons = {
     everywhere: () => regroup(rooms.filter(room => !room.state)
         .reduce((before, room) => before.then(() => send('speaker_join/' + room.ip)), Promise.resolve()), 'Playing everywhere'),
     'find-clear': () => { $('find').value = ''; find(); $('find').focus(); },
+    'new-playlist': () => askName('New playlist', '', name => change('new', {name: name}).then(answer => openPlaylist(answer.file))),
+    'save-queue': () => askName('Save as playlist', '', name => change('new', {name: name, add: {queue: true}}).then(answer => { closeSheet(); toast(`Saved ${plural(answer.added, 'song')} as ${playlistName(answer.file)}`); }), 'The current song and everything that is up next'),
+    'collect-new': () => {
+        const what = collecting;
+        askName('New playlist', '', name => change('new', {name: name, add: what.add}).then(answer => { closeSheet(); toast(`Added ${what.name} to ${playlistName(answer.file)}`); }), what.name);
+    },
+    'rename-playlist': () => askName('Rename playlist', playlistName(opened.file), name => change('rename', {file: opened.file, name: name}).then(answer => openPlaylist(answer.file))),
+    'delete-playlist': () => {
+        const name = playlistName(opened.file);
+        busy(change('delete', {file: opened.file}).then(answer => { closeSheet(); toast(`Deleted ${name}`, () => undoPlaylist(answer.undo)); }));
+    },
+    'all-listed': () => { opened.all = true; showPlaylist(true); },
+    'back-to-playlist': () => showPlaylist(true),
+    'pin-ok': () => closePin(true),
+    'pin-cancel': () => closePin(false),
     'all-songs': () => { songs.all = true; showLibrary(); },
     clear: () => {
         const qid = queue[0].qid;
@@ -662,13 +845,20 @@ document.addEventListener('click', event => {
     // The list moved just before the finger came down, so this may not be the song that was meant
     if ($('queue').contains(button) && Date.now() - queueMoved < 400) return;
     if ($('library').contains(button) && Date.now() - libraryMoved < 400) return;
-    if (buttons[button.id]) buttons[button.id]();
+    if (data.digit) typeDigit(data.digit);
+    else if (buttons[button.id]) buttons[button.id]();
     else if (data.song) openSong(data);
     else if (data.queued) openQueued(Number(data.queued));
     else if (data.edit) { closeSheet(); editQueue(data.edit, Number(data.qid)); }
     else if (data.tab) showTab(data.tab);
     else if (data.album) openAlbum(data.album);
     else if (data.playlist) openPlaylist(data.playlist);
+    else if (data.collect) collect(JSON.parse(data.collect), data.name);
+    else if (data.into) {
+        const what = collecting;
+        busy(change('add', {file: data.into, add: what.add}).then(() => { closeSheet(); toast(`Added ${what.name} to ${playlistName(data.into)}`); }));
+    } else if (data.listed) openListed(Number(data.listed));
+    else if (data.arrange) arrange(data.arrange, Number(data.index));
     else if (data.room) switchRoom(rooms[data.room]);
     else if (data.move) regroup(send('setzone/' + rooms[data.move].ip), `Music moved to ${rooms[data.move].name}`);
     else if ('close' in data) closeSheet();
@@ -681,6 +871,13 @@ document.addEventListener('click', event => {
     }
 });
 document.addEventListener('keydown', event => {
+    if (!$('pin').hidden) {     // A keyboard works as well
+        if (/^[0-9]$/.test(event.key)) typeDigit(event.key);
+        else if (event.key === 'Backspace') typeDigit('delete');
+        else if (event.key === 'Enter' && event.target.tagName !== 'BUTTON') closePin(true);
+        else if (event.key === 'Escape') closePin(false);
+        return;
+    }
     if (event.key === 'Escape') { closeSheet(); $('wall').hidden = true; }
 });
 $('volume').addEventListener('input', event => setVolume(Number(event.target.value)));
@@ -744,6 +941,7 @@ function connect() {
     on('position_changed', data => { now.position = data.position; seekTime = Date.now(); showPosition(); });
     on('library_changed', loadLibrary);
     on('library_status', showLibraryStatus);
+    on('playlists_changed', loadPlaylists);
     on('queue_changed', loadQueue);
     on('volume_changed', data => {
         if (settling(volumeTouched)) return updateLater();     // Echo of our own change
@@ -787,6 +985,8 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) refr
 
 [['open-wall', 'wall'], ['open-more', 'more'], ['quieter', 'minus'], ['louder', 'plus'], ['prev', 'prev'], ['next', 'next'],
  ['shuffle', 'shuffle'], ['repeat', 'repeat'], ['find-icon', 'find'], ['find-clear', 'close']].forEach(([id, name]) => { $(id).innerHTML = icon(name); });
+$('pin-pad').innerHTML = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(digit => `<button data-digit="${digit}">${digit}</button>`).join('') +
+    `<span></span><button data-digit="0">0</button><button data-digit="delete" aria-label="Delete digit">${icon('close')}</button>`;
 showTab('music');
 showNow();
 showRooms();

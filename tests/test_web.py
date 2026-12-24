@@ -72,6 +72,9 @@ def test_page_only_uses_existing_endpoints():
     script, handler = (WEB / 'app.js').read_text(), (ROOT / 'server.py').read_text()
     paths = set(re.findall(r"(?:api|send|sendVolume|EventSource|addButtons)\([`']/?([\w-]+)", script))
     paths |= set(re.findall(r'data-(?:send|add)="([\w-]+)', script))
+    # Changes of playlists, which are POST requests
+    paths |= {f'playlists/{name}' for name in re.findall(r"change\('(\w+)'", script)}
+    assert {'playlists/new', 'playlists/undo'} <= paths
     assert {'state', 'current', 'speakers', 'setzone', 'playlist', 'events'} <= paths
     missing = [path for path in paths if not re.search(f"""/{path}['"/]""", handler)]
     assert missing == []
