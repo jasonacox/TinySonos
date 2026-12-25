@@ -169,6 +169,9 @@ flowchart TD
 | | [GET /queue/play/{qid}](#edit-the-queue) | Play one song of the queue now |
 | | [GET /queue/undo](#edit-the-queue) | Put back what was removed last |
 | **Playlist Operations** | [GET /playlists](#get-playlists) | List all available playlists |
+| | [GET /playlists/status](#get-playlistsstatus) | List them with what can be changed |
+| | [GET /playlists/show/{name}](#get-playlistsshowname) | Get a playlist to change it |
+| | [POST /playlists/...](#change-playlists) | Create, fill, sort, rename and delete playlists |
 | | [GET /showplaylist/{name}](#get-showplaylistname) | Get songs in a specific playlist |
 | | [GET /playlist/{name}](#get-playlistname) | Load playlist into queue and start playing |
 | **Song Operations** | [GET /addsong/{akey}/{skey}](#get-addsongakeyskey) | Add a single song to queue |
@@ -473,40 +476,63 @@ Paths that add music, `/albumadd`, `/addsong`, `/playlist` and `/playfile`, can 
 ### Playlist Operations
 
 #### GET /playlists
-List all available playlists.
+List the file names of all playlists: those made in the page, and those in `M3UPATH`.
 
-**Response:**
-```json
-{
-    "playlists": [
-        {"name": "My Playlist.m3u8"},
-        {"name": "Favorites.m3u8"}
-    ]
-}
-```
+**Response:** `["Favorites.m3u8", "My Playlist.m3u"]`
 
 **Alias:** `/listm3u`
 
-#### GET /showplaylist/{name}
-Get songs in a specific playlist.
-
-**Parameters:**
-- `name` - Playlist filename (URL encoded)
-
-**Example:** `/showplaylist/My%20Playlist.m3u8`
+#### GET /playlists/status
+The same list, with what can be changed. `problem` says why playlists can not be changed, `pin` whether changes need a PIN.
 
 **Response:**
 ```json
 {
-    "playlist": [
-        {
-            "title": "Song Title",
-            "path": "/path/to/song.mp3"
-        },
-        ...
-    ]
+    "playlists": [{"file": "Favorites.m3u8", "editable": true}],
+    "editing": true,
+    "problem": "",
+    "pin": false
 }
 ```
+
+#### GET /playlists/show/{name}
+One playlist, with its version (`rev`) if it can be changed. `known` tells whether the song is in the library, so that `/addsong/{skey}` works.
+
+**Response:**
+```json
+{
+    "rev": "0f3c9d1e5b7a2468",
+    "editable": true,
+    "songs": [{"id": 0, "title": "Song Title", "artist": "Artist", "album": "Album", "length": 200, "path": "/_music/song.mp3", "akey": "12", "skey": "34", "albumartist": "Artist", "known": true}]
+}
+```
+
+#### GET /showplaylist/{name}
+Get only the songs of a playlist, as a list like `songs` above without `known`.
+
+**Example:** `/showplaylist/My%20Playlist.m3u8`
+
+#### Change Playlists
+These are `POST` requests with `Content-Type: application/json`. If a PIN is set, it goes into the header `X-TinySonos-PIN`.
+
+| Path | Data | Response also has |
+|------|------|-------------------|
+| `/playlists/new` | `name`, optional `add` | `file`, `added` |
+| `/playlists/add` | `file`, `add` | `added` |
+| `/playlists/rename` | `file`, `name` | `file` |
+| `/playlists/delete` | `file` | `undo` |
+| `/playlists/remove` | `file`, `rev`, `index` | `undo` |
+| `/playlists/move` | `file`, `rev`, `index`, `to` | |
+| `/playlists/undo` | `id`, the number from `undo` | `file` |
+
+`add` names the music with one of `{"song": skey}`, `{"album": id}`, `{"playlist": file}`, `{"queued": qid}` or `{"queue": true}`, which is the current song and the queue. `index` and `to` count from 0. `rev` is the version from `/playlists/show`, so that a change never hits another song if the playlist changed meanwhile.
+
+**Example:**
+```bash
+curl http://localhost:8001/playlists/new -H "Content-Type: application/json" -d '{"name": "Dinner", "add": {"queue": true}}'
+```
+
+**Response:** `{"Response": "OK", "file": "Dinner.m3u8", "added": 12}`, or an `Error` with a text for the user and one of these states: 400 or 415 not valid JSON, 403 PIN needed or wrong (with `"pin": true`), 409 not possible, 413 too large. After five wrong PINs, a device has to wait a minute.
 
 #### GET /playlist/{name}
 Load playlist into queue and start playing.
@@ -1076,7 +1102,6 @@ Commands such as `/play` and `/next` return `OK` when they are queued. Problems 
 ### Planned Features
 - Enhanced queue management (reorder, remove by index)
 - Full event-driven updates (reduce polling)
-- Playlist editing API
 - Search API improvements
 - Artist browsing enhancements
 

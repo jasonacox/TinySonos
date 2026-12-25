@@ -947,7 +947,7 @@ class PlaybackController:
             log.warning(f"Album {album_id} not found in database")
             return
         
-        songs = self._load_album_songs(album_id)
+        songs = self.get_album_songs(album_id)
         self._enqueue_songs(songs, data.get('when'))
         log.info(f"Added {len(songs)} songs from album {album_id}")
     
@@ -1108,7 +1108,7 @@ class PlaybackController:
         return (str(album.get('thumbfile') or '').startswith('/album-art/')
                 or os.path.isfile(f"{self.mediapath}/album-art/{album_key}.png"))
 
-    def _load_album_songs(self, album_id: str) -> List[Dict]:
+    def get_album_songs(self, album_id: str) -> List[Dict]:
         """
         Load all songs from an album.
         

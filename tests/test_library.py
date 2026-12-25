@@ -325,8 +325,9 @@ def test_edits_that_keep_size_or_time_are_noticed(folder):
     song = folder.put('a/1.mp3', title='One')
     folder.scan()
     times = os.stat(song)
-    song.write_bytes(mp3(title='Two'))
-    os.utime(song, ns=(times.st_atime_ns, times.st_mtime_ns))
+    while os.stat(song).st_ctime == times.st_ctime:     # Linux only counts it in steps of some ms
+        song.write_bytes(mp3(title='Two'))
+        os.utime(song, ns=(times.st_atime_ns, times.st_mtime_ns))
     folder.scan()
     assert albums(folder)[0][2] == ['Two']
 

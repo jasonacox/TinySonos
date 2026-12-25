@@ -72,6 +72,9 @@ def test_page_only_uses_existing_endpoints():
     script, handler = (WEB / 'app.js').read_text(), (ROOT / 'server.py').read_text()
     paths = set(re.findall(r"(?:api|send|sendVolume|EventSource|addButtons)\([`']/?([\w-]+)", script))
     paths |= set(re.findall(r'data-(?:send|add)="([\w-]+)', script))
+    # Changes of playlists, which are POST requests
+    paths |= {f'playlists/{name}' for name in re.findall(r"change\('(\w+)'", script)}
+    assert {'playlists/new', 'playlists/undo'} <= paths
     assert {'state', 'current', 'speakers', 'setzone', 'playlist', 'events'} <= paths
     missing = [path for path in paths if not re.search(f"""/{path}['"/]""", handler)]
     assert missing == []
@@ -90,6 +93,18 @@ def test_page_avoids_recent_browser_features():
     assert not re.search(r'\w\?\.\w|\?\?|\.(replaceAll|at|flat|flatMap|fromEntries|allSettled)\(|\|\|=|&&=', code)
     rules = re.sub(r'/\*.*?\*/', '', style, flags=re.S)
     assert not re.search(r'color-mix|aspect-ratio|inset:|(?<!grid-)(?<!column-)gap:|\d[ds]v[hw]|:has\(|:is\(|clamp\(', rules)
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='needs Node.js')
+def test_what_the_page_does():
+    result = subprocess.run(['node', str(ROOT / 'tests' / 'page.js')], capture_output=True, text=True, timeout=25)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_classic_page_quotes_playlist_names():
+    page = (WEB / 'classic.html').read_text()
+    assert 'encodeURI(name)' not in page
+    assert "encodeURIComponent(name).replace(/'/g, '%27')" in page
 
 
 @pytest.mark.skipif(not shutil.which('node'), reason='needs Node.js')

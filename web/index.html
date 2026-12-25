@@ -74,6 +74,13 @@ appliances often run old browsers. The previous page is classic.html.
     </main>
 
     <div class="cover" id="sheet" hidden><div class="sheet" role="dialog" aria-modal="true" id="sheet-body" tabindex="-1"></div></div>
+    <div class="cover" id="pin" hidden><div class="sheet pin" role="dialog" aria-modal="true" aria-label="PIN" id="pin-body" tabindex="-1">
+        <h2>Enter the PIN</h2>
+        <p id="pin-text" role="status"></p>
+        <output id="pin-dots" aria-label="Digits entered"></output>
+        <div class="pad" id="pin-pad"></div>
+        <div class="actions"><button id="pin-cancel">Cancel</button><button class="main" id="pin-ok">OK</button></div>
+    </div></div>
     <button id="wall" aria-label="Close wall view" hidden></button>
     <div id="toast" role="status"><span></span><button hidden>Undo</button></div>
 

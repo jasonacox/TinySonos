@@ -37,7 +37,7 @@ Host networking lets TinySonos find the speakers. It works on Linux. On macOS an
 - **Music that keeps going:** the next song starts as soon as one ends. If a speaker drops off the WiFi, the others play on and it is added again when it returns.
 - **Made for touch:** large controls for tablets and kitchen screens, colors from the album cover, and a wall view with a clock.
 - **Just your files:** point it at a folder with music. No Plex or other program is needed.
-- **Playlists and albums:** play M3U playlists, or browse albums with cover art. The search finds songs, albums, artists and playlists.
+- **Playlists and albums:** make playlists on the screen, play your M3U files, or browse albums with cover art. The search finds songs, albums, artists and playlists.
 - **Your queue:** play something now, next or later, remove and move songs, and undo it.
 - **Rooms:** group speakers, set the volume for each one, and move the music to another room.
 - **Plays well with others:** pausing from the Sonos app or Alexa is respected, and speakers you move to another group are left alone.
@@ -61,11 +61,17 @@ TinySonos reads the music folder when it starts and looks for changes every 30 m
 - **Covers:** an image called `cover`, `folder`, `front` or `album` in the folder of the album, or the cover inside of the files.
 - **Large collections:** the first time can take a while. The page shows how far it is, and music appears as it is found. What was read is kept in the `tinysonos` volume, so the next start is quick.
 
-**Playlists:** put `.m3u` or `.m3u8` files in the `M3UPATH` folder. iTunes, VLC, Plex and others can export them.
-
 **Plex:** if the music folder has an [export of your Plex library](tools/README.md), TinySonos uses that instead of reading the files. Set `LIBRARY=folder` to read the files anyway.
 
-Playlists contain the paths of your files as the program that made them saw them. `DROPPREFIX` removes the part that does not match. For example, `/volume1/music/song.mp3` needs `DROPPREFIX=/volume1/music` if your music folder is `/volume1/music`.
+## Playlists
+
+Choose **New playlist**, or **Add to playlist** on any song, album or playlist. **Save as playlist** above the queue keeps what is playing now. Tap a song in a playlist to move or remove it.
+
+- **Where they are:** in the `tinysonos` volume, so your music folder can stay read-only. They are normal M3U files. To keep them somewhere else, for example for other programs, set `PLAYLISTPATH` to an existing folder that TinySonos may write to.
+- **Files from other programs:** put `.m3u` or `.m3u8` files in the `M3UPATH` folder. iTunes, VLC, Plex and others can export them. TinySonos plays them and never changes them. To edit one, add it to a new playlist.
+- **PIN:** anyone who can open the page can change the playlists. Set `PIN` to 4 to 12 digits to ask for it before changes. Playing music never needs it. It keeps children and guests from changing things by accident, but it is not strong protection: it is sent unencrypted in your network.
+
+Files from other programs contain the paths of your songs as that program saw them. `DROPPREFIX` removes the part that does not match. For example, `/volume1/music/song.mp3` needs `DROPPREFIX=/volume1/music` if your music folder is `/volume1/music`. Paths that are relative to the playlist need nothing.
 
 ## Settings
 
@@ -74,11 +80,13 @@ Set these as environment variables.
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `MEDIAPATH` | `/Volumes/Plex` | Folder with your music |
-| `M3UPATH` | same as `MEDIAPATH` | Folder with playlists |
+| `M3UPATH` | same as `MEDIAPATH` | Folder with playlists from other programs |
+| `PLAYLISTPATH` | `playlists` in `DATAPATH` | Folder for the playlists made in the page |
+| `PIN` | none | 4 to 12 digits that are needed to change playlists |
 | `DROPPREFIX` | `/media` | Start of the paths to remove, separated by commas |
 | `MEDIAHOST` | detected | Address that the speakers use to get the music from this computer |
 | `LIBRARY` | `auto` | `folder` reads the music files, `plex` uses a Plex export, `auto` uses an export if there is one |
-| `DATAPATH` | `/data` in Docker, otherwise `~/.tinysonos` | Folder where TinySonos remembers what it read |
+| `DATAPATH` | `/data` in Docker, otherwise `~/.tinysonos` | Folder where TinySonos keeps what it read, and playlists |
 | `DEBUGMODE` | `False` | `True` logs every web request |
 
 | Port | Used for |
@@ -108,6 +116,7 @@ python3 server.py
 | `No Sonos speakers found` | Put the computer on the same network as the speakers. With Docker, use `--network host` on Linux. |
 | Songs are queued but nothing plays | Look at `docker logs tinysonos`. If Sonos cannot get the music, allow port 54000 in the firewall, or set `MEDIAHOST` to this computer's address. |
 | Every song of a playlist is skipped | The paths do not match. Check `DROPPREFIX`. |
+| **New playlist** is missing | The menu at the top says why. With Docker, add `-v tinysonos:/data`. |
 | An album or song is missing | Open the menu and choose **Look for new music**. The log names files that could not be read. |
 | A song is always skipped | Sonos cannot play that file. Check it with [`tools/check_metadata.py`](tools/README.md). |
 
