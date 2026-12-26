@@ -366,6 +366,8 @@ class MusicFolder:
             except OSError as e:
                 log.warning(f"Cannot read {path!r}: {e}")
         self.files, self.images = files, images
+        if not files:
+            self.error = ''     # The last song was deleted here, so it is no surprise that there is none
         self._publish(files)
         self._unsaved = self._unsaved or bool(paths)
         self._report()
@@ -478,7 +480,8 @@ class MusicFolder:
     def _publish(self, files: Dict):
         """Hand out the library, if it changed."""
         library, covers = build_library(files, self.images, self.edits())
-        self.covers = covers
+        # The key of an album changes with its name. Songs in the queue still have the previous one.
+        self.covers = {**self.covers, **covers}
         self.counts = {'songs': len(library.songkey), 'albums': len(library.db)}
         if library != self.published:
             self.published = library

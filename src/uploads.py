@@ -14,11 +14,12 @@ import secrets
 import shutil
 import threading
 import time
+import unicodedata
 from typing import BinaryIO, Callable, Dict, List, Optional
 
-from src.changes import ChangeError, file_name
+from src.changes import ChangeError, FileError, file_name
 from src.edits import cover_type
-from src.library import DISC_FOLDER, MAX_COVER, MUSIC, NOT_MUSIC, UPLOADS, MusicFolder, Song, read_song
+from src.library import COVER_NAME, DISC_FOLDER, MAX_COVER, MUSIC, NOT_MUSIC, UPLOADS, MusicFolder, Song, read_song
 
 log = logging.getLogger(__name__)
 
@@ -39,18 +40,22 @@ class Uploads:
     PART = '.upload-'
     KEEP = 30 * 86400       # Seconds until deleted songs are gone for good
     PART_AGE = 86400        # Seconds until an unfinished upload is left over from a crash
+    CLOCK_IS_SET = 1.76e9   # Small computers start in the past. Times before this one (2025) say nothing.
 
-    def __init__(self, library: MusicFolder, check: Callable[[], None]):
+    def __init__(self, library: MusicFolder, check: Callable[[], None], on_new: Callable[[str], None] = lambda path: None):
         """
         Args:
             library: The music folder
             check: Raises ChangeError if nothing can be written to it now
+            on_new: Called with the path of every new song
         """
         self._library = library
-        self._check = check
+        self._may_write = check
+        self._on_new = on_new
         self._base = os.path.join(library.root, UPLOADS)
         self._lock = threading.Lock()
         self._placed: Dict[str, Song] = {}      # Added here, perhaps not in the library yet
+        self._deleted: Dict[str, int] = {}      # Deletion by path, perhaps still in the library
 
     def problem(self) -> str:
         """Why no music can be added, or an empty text"""
@@ -59,6 +64,22 @@ class Uploads:
             return ''
         except ChangeError as e:
             return str(e)
+
+    def _check(self):
+        """
+        Raises ChangeError if nothing can be written now. Without its drive, the
+        music folder can be an empty folder: music would go to the wrong place, and
+        the library would take it for everything that there is.
+        """
+        self._may_write()
+        known = [*self._library.files, *self._placed]
+        if known and not any(self._is_there(path) for path in known):
+            raise ChangeError('The music folder is not available.')
+
+    def _is_there(self, path: str) -> bool:
+        number = self._deleted.get(path)
+        return os.path.exists(os.path.join(self._library.root, path)) or (
+            number is not None and os.path.exists(os.path.join(self._trash(number), path)))
 
     def check(self, size: int) -> Dict:
         """Tell before an upload whether it can work"""
@@ -83,9 +104,9 @@ class Uploads:
         self._check()
         stem, extension = os.path.splitext(name)
         if extension.lower() not in MUSIC:
-            raise ChangeError('This is not a music file')
+            raise FileError('This is not a music file')
         if not 0 < length <= MAX_SONG:
-            raise ChangeError('This file is too large' if length else 'This file is empty')
+            raise FileError('This file is too large' if length else 'This file is empty')
         self._need_space(length)
         part = os.path.join(self._base, self.PART + secrets.token_hex(8) + extension)
         try:
@@ -98,11 +119,13 @@ class Uploads:
                     return {'result': found}
                 path = self._place(part, self._folder_for(folder, song), file_name(stem) or 'Song', extension)
                 self._placed[path] = song
+                self._deleted.pop(path, None)
         except OSError as e:
             self._failed(e)
         finally:
             self._remove(part)
         log.info(f"Added {path!r}")
+        self._on_new(path)
         self._library.changed([path])
         return {'result': 'added', 'path': path}
 
@@ -133,11 +156,17 @@ class Uploads:
         return {'result': 'added'}
 
     def delete(self, paths: List[str]) -> Dict:
-        """Delete songs that were added here. The answer names the deletion for undo()."""
+        """
+        Delete songs that were added here.
+
+        Returns:
+            undo: Names the deletion for undo()
+            partly: True if only a part could be deleted
+        """
         self._check()
         if not paths or not all(path.startswith(UPLOADS + os.sep) for path in paths):
             raise ChangeError('Only music that was added in the page can be deleted here')
-        moved = []
+        moved, partly = [], False
         with self._lock:
             number = int(time.time() * 1000)
             while os.path.lexists(self._trash(number)):
@@ -148,14 +177,21 @@ class Uploads:
                 for folder in {os.path.dirname(path) for path in paths}:
                     self._leave(folder, number, moved)
             except OSError as e:
-                for path in moved:
-                    self._restore(path, number)
+                moved = [path for path in moved if not self._restore(path, number)]
                 self._remove_empty(self._trash(number))
-                self._failed(e)
-        log.info(f"Deleted {len(paths)} songs, kept in {self._trash(number)} for {self.KEEP // 86400} days")
+                if not moved:
+                    self._failed(e)
+                partly = True       # Then undo is the way back
+                log.error(f"Not everything was deleted: {e}")
+            for path in moved:
+                self._deleted[path] = number
+                self._placed.pop(path, None)
         self._library.changed(set(paths) | set(moved))
+        if not moved:
+            raise ChangeError('This music is no longer there')
+        log.info(f"Deleted {len(moved)} files, kept in {self._trash(number)} for {self.KEEP // 86400} days")
         self._tidy()
-        return {'undo': str(number)}
+        return {'undo': str(number), 'partly': partly}
 
     def undo(self, number: str) -> Dict:
         """Bring back what was deleted"""
@@ -171,7 +207,8 @@ class Uploads:
             restored = [path for path in paths if self._restore(path, int(number))]
             self._remove_empty(trash)
         self._library.changed(restored)
-        if len(restored) < len(paths):
+        # Another cover in the same place is no loss
+        if any(not COVER_NAME.match(os.path.basename(path)) for path in set(paths) - set(restored)):
             raise ChangeError('Some of the music could not be restored')
         return {}
 
@@ -249,8 +286,19 @@ class Uploads:
         while True:
             path = os.path.join(folder, (f'{stem} ({number})' if number > 1 else stem) + extension)
             if self._move(part, os.path.join(self._library.root, path)):
-                return path
+                return self._on_disk(path)
             number += 1
+
+    def _on_disk(self, path: str) -> str:
+        """The path as the drive has it, which can differ in upper case and accents. The library will find that one."""
+        found = ''
+        for part in path.split(os.sep):
+            names = os.listdir(os.path.join(self._library.root, found))
+            if part not in names:
+                same = unicodedata.normalize('NFC', part).casefold()
+                part = next((name for name in names if unicodedata.normalize('NFC', name).casefold() == same), part)
+            found = os.path.join(found, part)
+        return found
 
     # Deleting
 
@@ -258,13 +306,17 @@ class Uploads:
         return os.path.join(self._base, self.TRASH, str(number))
 
     def _to_trash(self, path: str, number: int, moved: List[str]):
-        target = os.path.join(self._trash(number), path)
+        source, target = os.path.join(self._library.root, path), os.path.join(self._trash(number), path)
+        if not os.path.lexists(source):
+            return      # Gone already
         os.makedirs(os.path.dirname(target), exist_ok=True)
         try:
-            os.rename(os.path.join(self._library.root, path), target)
-            moved.append(path)
-        except FileNotFoundError:
-            pass        # Gone already
+            os.rename(source, target)
+        except OSError:
+            # A network drive can report an error for something that it did
+            if os.path.lexists(source) or not os.path.exists(target):
+                raise
+        moved.append(path)
 
     def _leave(self, folder: str, number: int, moved: List[str]):
         """If only the cover is left in a folder, it goes as well"""
@@ -292,14 +344,18 @@ class Uploads:
 
     @staticmethod
     def _move(source: str, target: str) -> bool:
-        """Move a file, unless there is another one"""
+        """Move a file, unless there is another one. An empty one is left over from a crash."""
         try:
             open(target, 'x').close()       # Fails if there is one
         except FileExistsError:
-            return False
+            if not os.path.isfile(target) or os.path.getsize(target):
+                return False
         try:
             os.replace(source, target)
         except OSError:
+            # A network drive can report an error for something that it did. Then this is the only copy.
+            if os.path.getsize(target):
+                return True
             os.remove(target)       # The empty file
             raise
         return True
@@ -314,18 +370,20 @@ class Uploads:
 
     def _tidy(self):
         """Remove what was deleted long ago, and uploads that were never finished"""
-        now = time.time()
         try:
             for name in os.listdir(self._base):
                 path = os.path.join(self._base, name)
-                if name.startswith(self.PART) and now - os.path.getmtime(path) > self.PART_AGE:
+                if name.startswith(self.PART) and self._older(os.path.getmtime(path), self.PART_AGE):
                     self._remove(path)
             trash = os.path.join(self._base, self.TRASH)
             for name in os.listdir(trash):
-                if name.isdigit() and now - int(name) / 1000 > self.KEEP:
+                if name.isdigit() and self._older(int(name) / 1000, self.KEEP):
                     shutil.rmtree(os.path.join(trash, name), ignore_errors=True)
         except OSError as e:
             log.debug(f"Nothing to tidy: {e}")
+
+    def _older(self, when: float, age: float) -> bool:
+        return when > self.CLOCK_IS_SET and time.time() - when > age
 
     @staticmethod
     def _remove(path: str):

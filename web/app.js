@@ -128,6 +128,7 @@ const quiet = () => {};     // For send(): the user has been told already
 
 // Send a request that can need the PIN. request gets the PIN and returns a promise of the answer.
 let pin = '';
+const RETRY = 4000;         // Milliseconds until a song is sent again after the connection was lost
 const PIN_TIME = 10 * 60;       // Seconds until it has to be entered again, on a screen that everybody uses
 function withPin(request) {
     const used = pin;
@@ -674,7 +675,7 @@ function correct(action, data, done) {
     const here = sameSheet();
     busy(post('music/' + action, Object.assign({}, correcting.what, data)).then(answer => {
         if (here()) closeSheet();
-        toast(done, answer.undo && (() => post('music/undo', {id: answer.undo}).then(() => toast('It is back')).catch(quiet)));
+        toast(answer.partly ? 'Only a part could be deleted' : done, answer.undo && (() => post('music/undo', {id: answer.undo}).then(() => toast('It is back')).catch(quiet)));
     }));
 }
 
@@ -718,12 +719,14 @@ const isCover = name => /^(cover|folder|front|album|albumart)\.(jpe?g|png)$/i.te
 const megabytes = size => (size / 1e6).toFixed(size < 1e7 ? 1 : 0) + ' MB';
 
 // files: list of {file, folder, again}. Folder is where it was on the device, below what was chosen.
-function addMusic(files) {
+// rest: what is still open from the last time, if this continues it
+function addMusic(files, rest) {
     const songs = files.filter(item => isMusic(item.file.name)), size = songs.reduce((sum, item) => sum + item.file.size, 0);
     if (!songs.length) return toast('There are no songs that TinySonos can play');
     // Asks for the PIN and looks for space before anything is sent
     post('music/check', {size: size}).then(() => {
-        if (!uploading || !uploading.running) uploading = {running: false, waiting: [], covers: [], places: {}, size: 0, sent: 0, now: 0, name: '', count: 0, added: 0, same: 0, similar: [], failed: [], inRow: 0, stop: false};
+        if (!uploading || !uploading.running) uploading = Object.assign({running: false, waiting: [], covers: [], places: {}, size: 0, sent: 0, now: 0, name: '', count: 0, added: 0, same: 0, similar: [], failed: [], inRow: 0, stop: false},
+            rest && {covers: uploading.covers, places: uploading.places}, rest);
         uploading.waiting = uploading.waiting.concat(songs);
         uploading.covers = uploading.covers.concat(files.filter(item => isCover(item.file.name)));
         uploading.size += size;
@@ -749,10 +752,13 @@ function sendNext(job) {
     })).catch(error => {
         // The WiFi or the server can be gone for a moment
         if (job.stop || error.message === 'cancelled' || !tries) throw error;
-        return new Promise(done => setTimeout(done, 4000)).then(() => attempt(tries - 1));
+        return new Promise(done => { job.wake = done; setTimeout(done, RETRY); }).then(() => {
+            if (job.stop) throw error;
+            return attempt(tries - 1);
+        });
     });
     attempt(5).then(answer => {
-        if (answer.Error) throw new Error(answer.Error);
+        if (answer.Error) throw Object.assign(new Error(answer.Error), {file: answer.file});
         job.inRow = 0;
         if (answer.result === 'added') {
             job.added++;
@@ -761,7 +767,7 @@ function sendNext(job) {
         else job.same++;
     }).catch(error => {
         if (error.message === 'cancelled') job.stop = true;
-        job.inRow++;
+        if (!error.file) job.inRow++;       // Else only this file can not be added
         job.reason = job.stop ? 'Not sent' : error.message;
         job.failed.push(Object.assign({}, item, {reason: job.reason}));
     }).then(() => {
@@ -779,10 +785,13 @@ function sendNext(job) {
 // The covers that were in the folders, next to a song from there
 function sendCovers(job) {
     const place = folder => job.places[folder] || job.places[Object.keys(job.places).filter(other => !folder || other.indexOf(folder + '/') === 0)[0]];
-    job.covers.splice(0).reduce((before, item) => before.then(() => {
+    const covers = job.covers, later = item => { job.covers.push(item); };      // Its songs can still come
+    job.covers = [];
+    covers.reduce((before, item) => before.then(() => {
         const beside = item.folder && place(item.folder);
-        return beside && !job.stop && withPin(fileRequest('music/foldercover?beside=' + encodeURIComponent(beside), item.file));
-    }).catch(quiet), Promise.resolve()).then(() => {
+        if (!beside || job.stop) return later(item);
+        return withPin(fileRequest('music/foldercover?beside=' + encodeURIComponent(beside), item.file)).catch(() => later(item));
+    }), Promise.resolve()).then(() => {
         if (job.running) return;        // More was added meanwhile
         const open = $('upload-sheet') && !$('sheet').hidden;
         if (open) showUpload(); else toast(uploadResult(job));
@@ -957,7 +966,7 @@ function openMore() {
         <button data-send="rescan" data-say="Speakers checked">Look for speakers</button>
         <button data-send="loaddb" data-say="Looking for new music">Look for new music<small>${library.songs ? library.songs.toLocaleString() + ' songs in ' + library.albums.toLocaleString() + ' albums' : ''}</small></button>
         <a href="classic.html">Classic page</a>
-        </div>${editing.problem ? `<p><small>Playlists can not be changed here. ${esc(editing.problem)}</small></p>` : ''}${music.uploads_problem ? `<p><small>Music can not be added here. ${esc(music.uploads_problem)}</small></p>` : ''}<div class="actions"><button data-close>Close</button></div>`);
+        </div>${editing.problem ? `<p><small>Playlists can not be changed here. ${esc(editing.problem)}</small></p>` : ''}${music.uploads_problem ? `<p><small>Music can not be added here. ${esc(music.uploads_problem)}</small></p>` : ''}${music.editing_problem && music.editing_problem !== editing.problem ? `<p><small>Names and covers can not be corrected here. ${esc(music.editing_problem)}</small></p>` : ''}<div class="actions"><button data-close>Close</button></div>`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1111,9 +1120,9 @@ const buttons = {
     'choose-cover': () => $('pick-cover').click(),
     'original-cover': () => correct('nocover', {}, `Original cover for ${correcting.name}`),
     'delete-music': () => correct('delete', {}, `Deleted ${correcting.name}`),
-    'stop-upload': () => { uploading.stop = true; if (uploading.request) uploading.request.abort(); },
-    'add-similar': () => addMusic(uploading.similar.map(item => Object.assign({}, item, {again: true}))),
-    'retry-upload': () => addMusic(uploading.failed),
+    'stop-upload': () => { uploading.stop = true; if (uploading.request) uploading.request.abort(); if (uploading.wake) uploading.wake(); },
+    'add-similar': () => addMusic(uploading.similar.map(item => Object.assign({}, item, {again: true})), {failed: uploading.failed}),
+    'retry-upload': () => addMusic(uploading.failed, {similar: uploading.similar}),
     'all-listed': () => { opened.all = true; showPlaylist(true); },
     'back-to-playlist': () => showPlaylist(true),
     'pin-ok': () => closePin(true),

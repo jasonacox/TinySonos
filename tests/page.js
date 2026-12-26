@@ -4,7 +4,12 @@ const assert = require('assert'), fs = require('fs'), path = require('path'), vm
 
 const wait = ms => new Promise(done => setTimeout(done, ms || 0));
 
-function open(answers) {
+// Waits of the page are short here. waits has how long they would be.
+function open(answers, photo) {
+    const waits = [], location = {reloads: 0, reload() { this.reloads++; }};
+    const later = (action, ms) => { waits.push(ms); return setTimeout(action, ms === 4000 ? 40 : ms); };
+    const ticks = [];
+    const canvas = {getContext: () => ({drawImage() {}}), toBlob(done, type) { done({type: type, width: this.width, height: this.height, size: 9}); }};
     const elements = {}, listeners = {}, posts = [], gets = [], sent = [];
     const element = id => {
         const classes = new Set();
@@ -28,12 +33,15 @@ function open(answers) {
     };
     $('sheet').hidden = $('pin').hidden = $('wall').hidden = true;
     const sandbox = {
-        console: {error() {}, log() {}}, setTimeout, clearTimeout, setInterval() {}, location: {}, document: {
+        console: {error() {}, log() {}}, setTimeout: later, clearTimeout, setInterval(action) { ticks.push(action); }, location: location, document: {
             getElementById: $, hidden: false, documentElement: {style: {setProperty() {}, removeProperty() {}}},
-            addEventListener: (name, action) => { listeners[name] = action; }, createElement: () => element(), querySelectorAll: () => []
+            addEventListener: (name, action) => { listeners[name] = action; }, createElement: name => name === 'canvas' ? canvas : element(), querySelectorAll: () => []
         },
         EventSource: function () { this.addEventListener = () => {}; },
-        Image: function () {},
+        Image: function () {
+            Object.assign(this, photo);
+            Object.defineProperty(this, 'src', {set: () => setTimeout(photo ? this.onload : this.onerror)});
+        },
         addEventListener() {}, URL: {createObjectURL: () => '', revokeObjectURL() {}},
         XMLHttpRequest: function () {
             const headers = {};
@@ -74,7 +82,7 @@ function open(answers) {
         $(id).listeners.change({target: {files: files, value: 'x'}});
         await wait(20);
     };
-    return {$, posts, gets, sent, drop, pick, tap, sheet: () => $('sheet').hidden ? '' : $('sheet-body').innerHTML,
+    return {waits, location, tick: count => { while (count--) ticks.forEach(action => action()); return wait(5); }, $, posts, gets, sent, drop, pick, tap, sheet: () => $('sheet').hidden ? '' : $('sheet-body').innerHTML,
             message: () => $('toast').firstElementChild.textContent, busy: () => $('sheet-body').classList.contains('busy'),
             submit: name => { $('name').value = name; $('name-form').listeners.submit({preventDefault() {}}); return wait(5); },
             enter: async digits => { for (const digit of digits) await tap('', {digit: digit}); await tap('pin-ok'); }};
@@ -91,7 +99,7 @@ function server(options) {
         const upload = /^\/music\/upload\?name=(.*?)&/.exec(url);
         if (upload && options.upload) return options.upload(decodeURIComponent(upload[1]), url);
         if (upload) return {Response: 'OK', result: 'added', path: 'TinySonos/x/' + decodeURIComponent(upload[1])};
-        if (url === '/music/status') return {uploads: !!options.uploads, uploads_problem: options.uploads === '' ? 'Mounted :ro.' : '', editing: !!options.uploads, folder: '/_music/TinySonos/', types: ['.mp3', '.flac'], pin: !!options.pin};
+        if (url === '/music/status') return {uploads: !!options.uploads, uploads_problem: options.uploads === '' ? 'Mounted :ro.' : '', editing: !!options.uploads, editing_problem: options.uploads === '' ? 'In Plex.' : '', folder: '/_music/TinySonos/', types: ['.mp3', '.flac'], pin: !!options.pin};
         if (url === '/album/1') return {title: 'Album', artist: 'Artist', owncover: true, tracks: {1: {key: 'a', song: 'One', artist: 'Artist', path: [options.mine || '/_music/TinySonos/1.mp3']}}};
         if (post && options.error) return {Error: options.error};
         if (post) return {Response: 'OK', file: 'Mine.m3u8', added: 1, undo: 7};
@@ -100,8 +108,9 @@ function server(options) {
         if (url === '/playlists/status') return {editing: options.editing !== false, problem: options.editing === false ? 'No volume.' : '', pin: !!options.pin,
             playlists: [{file: options.name || 'Mine.m3u8', editable: options.editing !== false}, {file: 'Theirs.m3u', editable: false}]};
         if (url.indexOf('/playlists/show/') === 0) return options.gone ? {Error: 'gone'} : {rev: 'r1', editable: options.editing !== false && url.indexOf('Theirs') < 0, songs: songs};
+        if (url === '/stats') return {tinysonos: options.version};
         if (url === '/queue') return [{qid: 5, title: 'Queued', length: 60}, {qid: 6, title: 'Next', length: 60}];
-        if (url === '/speakers' || url === '/current' || url === '/playing' || url === '/state' || url === '/stats' || url === '/library') return {};
+        if (url === '/speakers' || url === '/current' || url === '/playing' || url === '/state' || url === '/library') return {};
         return {Response: 'OK'};
     };
 }
@@ -241,10 +250,10 @@ const tests = {
     },
     async 'songs that fail are listed and can be sent again'() {
         let broken = true;
-        const page = open(server({uploads: true, upload: name => broken && name !== 'ok.mp3' ? {Error: 'No <space>'} : {result: 'added', path: 'p'}}));
+        const page = open(server({uploads: true, upload: name => broken && name !== 'ok.mp3' ? {Error: 'No <space>', file: name === '1.mp3'} : {result: 'added', path: 'p'}}));
         await wait(20);
         await page.drop(['ok.mp3', '1.mp3', '2.mp3', '3.mp3', '4.mp3', '5.mp3'].map(name => file(name, 1)));
-        assert.strictEqual(page.sent.length, 4);        // Not the rest, after three in a row
+        assert.strictEqual(page.sent.length, 5);        // Not the rest, after three in a row that are not about the file
         assert.ok(page.sheet().includes('1 song added, 5 not added') && page.sheet().includes('No &lt;space&gt;'));
         broken = false;
         await page.tap('retry-upload');
@@ -264,6 +273,71 @@ const tests = {
         await wait(20);
         assert.ok(page.sheet().includes('1 song added, 2 not added') && page.sent.length === 2);
     },
+    async 'files that can not be added do not stop the others'() {
+        const page = open(server({uploads: true, upload: name => name[0] === 'b' ? {Error: 'This file is empty', file: true} : {result: 'added', path: 'p'}}));
+        await wait(20);
+        await page.drop(['b1.mp3', 'b2.mp3', 'b3.mp3', 'b4.mp3', 'ok.mp3'].map(name => file(name, 1)));
+        assert.ok(page.sheet().includes('1 song added, 4 not added'));
+    },
+    async 'a lost connection is tried again, and Stop ends the wait'() {
+        let lost = 1;
+        const page = open(server({uploads: true, upload: () => lost-- > 0 ? null : {result: 'added', path: 'p'}}));
+        await wait(20);
+        await page.drop([file('a.mp3', 1)]);
+        assert.ok(page.sheet().includes('Adding music') && page.sent.length === 1 && page.waits.includes(4000));
+        await wait(60);
+        assert.ok(page.sheet().includes('1 song added') && page.sent.length === 2);
+        lost = 9;
+        await page.drop([file('b.mp3', 1)]);
+        await page.tap('stop-upload');
+        assert.ok(page.sheet().includes('1 not added') && !page.sheet().includes('Adding music'));
+        await wait(60);
+        assert.strictEqual(page.sent.length, 3);
+    },
+    async 'what is still open stays, also the covers'() {
+        let broken = true;
+        const page = open(server({uploads: true, upload: (name, url) => name === 'bad.mp3' && broken ? {Error: 'x', file: true}
+            : {result: name === 'like.mp3' && !url.includes('again') ? 'similar' : 'added', path: 'TinySonos/A/' + name}}));
+        await wait(20);
+        await page.pick('pick-folder', [file('bad.mp3', 1, 'A'), file('like.mp3', 1, 'B'), file('cover.jpg', 1, 'A'), file('cover.jpg', 1, 'B')]);
+        await page.tap('add-similar');
+        await wait(20);
+        assert.ok(page.sheet().includes('1 song added, 1 not added') && page.sheet().includes('bad.mp3'));
+        broken = false;
+        await page.tap('retry-upload');
+        await wait(20);
+        assert.deepStrictEqual(page.sent.map(sent => sent.url).filter(url => url.includes('foldercover')),
+            ['like', 'bad'].map(name => `/music/foldercover?beside=TinySonos%2FA%2F${name}.mp3`));
+        assert.ok(page.sheet().includes('1 song added<'));
+    },
+    async 'an upload keeps the PIN and the page'() {
+        const options = {uploads: true, pin: '2468', upload: () => wait(60).then(() => ({result: 'added', path: 'p'})), version: '1'};
+        const page = open(server(options));
+        await wait(20);
+        await page.drop([file('a.mp3', 1)]);
+        await page.enter('2468');
+        const kept = () => page.waits.filter(ms => ms === 600000).length, before = kept();
+        options.version = '2';
+        await page.tick(400);
+        assert.ok(page.gets.filter(url => url === '/stats').length > 1 && !page.$('upload-status').hidden);
+        assert.strictEqual(page.location.reloads, 0);
+        await wait(80);
+        assert.ok(kept() > before + 1);
+        await page.tick(400);
+        assert.ok(page.location.reloads > 0);
+    },
+    async 'a large photo becomes a small cover'() {
+        const page = open(server({uploads: true}), {naturalWidth: 4000, naturalHeight: 3000});
+        await wait(20);
+        await page.tap('', {correct: 'album', key: '1', from: '1'});
+        await page.pick('pick-cover', [file('photo.png', 5e6)]);
+        assert.deepStrictEqual([page.sent[0].url, page.sent[0].file.width, page.sent[0].file.height], ['/music/cover?album=1', 1333, 1000]);
+        const other = open(server({uploads: true}));       // A browser that can not read it
+        await wait(20);
+        await other.tap('', {correct: 'album', key: '1', from: '1'});
+        await other.pick('pick-cover', [file('photo.heic', 5)]);
+        assert.strictEqual(other.sent[0].file.name, 'photo.heic');
+    },
     async 'the PIN is asked before anything is sent, and again if it expired'() {
         const page = open(server({uploads: true, pin: '2468'}));
         await wait(20);
@@ -273,6 +347,14 @@ const tests = {
         await wait(20);
         assert.deepStrictEqual(page.sent.map(sent => sent.headers['X-TinySonos-PIN']), ['2468']);
         assert.ok(page.sheet().includes('1 song added'));
+        let sent = 0;
+        const other = open(server({uploads: true, upload: () => ++sent === 2 ? {Error: 'Enter the PIN', pin: true} : {result: 'added', path: 'p'}}));
+        await wait(20);
+        await other.drop([file('a.mp3', 1), file('b.mp3', 1), file('c.mp3', 1)]);
+        assert.ok(!other.$('pin').hidden);
+        await other.enter('2468');
+        await wait(30);
+        assert.ok(other.sheet().includes('3 songs added'));
     },
     async 'only what was changed is corrected'() {
         const page = open(server({uploads: true}));
@@ -312,7 +394,7 @@ const tests = {
         await page.drop([file('a.mp3', 1)]);
         assert.strictEqual(page.posts.length + page.sent.length, 0);
         await page.tap('open-more');
-        assert.ok(page.sheet().includes('Mounted :ro.'));
+        assert.ok(page.sheet().includes('Mounted :ro.') && page.sheet().includes('In Plex.'));
     },
     async 'nothing is offered that can not be saved'() {
         const page = open(server({editing: false}));

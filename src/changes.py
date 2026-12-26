@@ -10,6 +10,10 @@ class ChangeError(Exception):
     """A change that is not possible. The text is meant for the user."""
 
 
+class FileError(ChangeError):
+    """This file can not be added, but others can"""
+
+
 def plain_text(text) -> str:
     """The text on one line, without characters that cannot be seen or that change the text around it"""
     text = unicodedata.normalize('NFC', text) if isinstance(text, str) else ''

@@ -45,7 +45,7 @@ from urllib.parse import parse_qs, urlsplit
 from soco.events import event_listener
 import soco # type: ignore
 
-from src.changes import ChangeError, plain_text
+from src.changes import ChangeError, FileError, plain_text
 from src.edits import Edits
 from src.library import MAX_COVER, MUSIC, UPLOADS as UPLOAD_FOLDER, MusicFolder, URL_PREFIX
 from src.pin import Pin
@@ -439,20 +439,18 @@ def check_uploads():
         raise ChangeError("The music folder is not available.")
     if not lasts(folder):
         raise ChangeError("To keep music, %s must be in a volume of the container." % folder)
-    if music_folder.error and not os.path.isdir(os.path.join(folder, UPLOAD_FOLDER)):
-        # Perhaps a drive is not connected, and the music would go to the folder below it
-        raise ChangeError(music_folder.error + ".")
     if not os.access(folder, os.W_OK):
         raise ChangeError("TinySonos can not write to the music folder. With Docker, mount it without :ro.")
 
-uploads = Uploads(music_folder, check_uploads)
+uploads = Uploads(music_folder, check_uploads, lambda path: edits.forget(path))
 
 def music_status():
     """ What the page can do with the music, and why not """
     adding, editing = uploads.problem(), edits.problem()
     if not pin.valid:
         adding = editing = "The PIN must have 4 to 12 digits."
-    return {'uploads': not adding, 'uploads_problem': adding if UPLOADS else '', 'editing': not editing,
+    return {'uploads': not adding, 'uploads_problem': adding if UPLOADS else '',
+            'editing': not editing, 'editing_problem': editing,
             'folder': URL_PREFIX + UPLOAD_FOLDER + '/', 'types': MUSIC}
 
 def album_of(data):
@@ -482,6 +480,8 @@ def edit_music(data):
     names = {}
     for field in ('title', 'artist'):
         if field in data:
+            if not isinstance(data[field], str):
+                raise ChangeError("A name must be a text")
             names[field] = plain_text(data[field])
             if len(names[field]) > 200:
                 raise ChangeError("This name is too long")
@@ -493,7 +493,7 @@ def edit_music(data):
         for track in tracks:
             change = {new: names[old] for old, new in (('title', 'album'), ('artist', 'albumartist')) if old in names}
             # An album has the same artist on every song, unless it is a compilation
-            if 'artist' in names and (not names['artist'] or track['artist'] == album['artist']):
+            if 'artist' in names and track['artist'] == album['artist']:
                 change['artist'] = names['artist']
             changes[file_of(track)] = change
     edits.change(changes)
@@ -765,6 +765,8 @@ class apihandler(BaseHTTPRequestHandler):
         """Carry out a change; returns (status, answer)"""
         try:
             return 200, {"Response": "OK", **action()}
+        except FileError as e:
+            return 409, {"Error": str(e), "file": True}
         except ChangeError as e:
             return 409, {"Error": str(e)}
         except Exception as e:
@@ -776,7 +778,7 @@ class apihandler(BaseHTTPRequestHandler):
         limit, action = FILES[address.path]
         length = self.headers.get('Content-Length', '')
         if not re.fullmatch('[0-9]{1,12}', length) or int(length) > limit:
-            return 413, {"Error": "This file is too large"}
+            return 413, {"Error": "This file is too large", "file": True}
         self.connection.settimeout(PATIENCE)    # A device that is gone must not keep this waiting
         body = Body(self.rfile, int(length))
         # Other websites can not send this type, because browsers ask first

@@ -2,21 +2,24 @@
 Tests for adding, deleting and correcting music in the page.
 """
 
+import errno
 import io
 import json
 import os
 import shutil
 import socket
 import threading
+import time
 from collections import namedtuple
 
 import pytest
 import requests
 
-from src.changes import ChangeError, file_name
+from src.changes import ChangeError, FileError, file_name
 from src.edits import Edits
 from src.pin import Pin
-from src.uploads import RESERVE, Uploads
+from src.library import MAX_COVER
+from src.uploads import MAX_SONG, RESERVE, Uploads
 from tests.test_library import JPEG, PNG, albums, folder, mp3  # noqa: F401  (fixtures)
 from tests.test_server import media, serve, server, wait_for  # noqa: F401  (fixtures)
 
@@ -132,7 +135,7 @@ def test_unfinished_upload_is_not_music(uploads):
     uploads.library.scan()
     assert not uploads.library.files
     old = uploads.library.put('TinySonos/.upload-2.mp3')
-    os.utime(old, (1e9, 1e9))
+    os.utime(old, (time.time() - 2 * 86400,) * 2)
     uploads.check(1)
     assert files(uploads.root) == ['TinySonos/.upload-1.mp3']
 
@@ -281,6 +284,161 @@ def test_deleted_music_is_removed_after_a_while(uploads):
     assert os.listdir(trash) == []
 
 
+def test_folder_that_became_empty_takes_music(uploads):
+    """The only song was deleted, and removed for good later"""
+    path = uploads.send('1.mp3')['path']
+    uploads.library.update()
+    undo = uploads.delete([path])['undo']
+    uploads.library.scan()
+    uploads.library.update()
+    assert uploads.library.error == ''
+    shutil.rmtree(os.path.join(uploads.root, 'TinySonos', '.deleted', undo))
+    assert uploads.send('2.mp3')['result'] == 'added'
+
+
+def test_without_its_drive_nothing_changes(uploads):
+    """The place of a drive is an empty folder while the drive is away"""
+    path = uploads.send('1.mp3', title='A')['path']
+    undo = uploads.delete([uploads.send('2.mp3', title='B')['path']])['undo']
+    uploads.library.update()
+    os.rename(uploads.root, uploads.root + '-away')
+    os.mkdir(uploads.root)
+    for change in (lambda: uploads.send('3.mp3'), lambda: uploads.delete([path]), lambda: uploads.undo(undo), lambda: uploads.check(1)):
+        with pytest.raises(ChangeError, match='not available'):
+            change()
+    assert os.listdir(uploads.root) == []
+    os.rmdir(uploads.root)
+    os.rename(uploads.root + '-away', uploads.root)
+    assert uploads.undo(undo) == {}
+
+
+def test_reply_that_got_lost(uploads, monkeypatch):
+    """A network drive can move a file and still report an error"""
+    replace, rename = os.replace, os.rename
+
+    def lost(move):
+        def moved(source, target):
+            move(source, target)
+            raise FileNotFoundError(errno.ENOENT, 'reply lost')
+        return moved
+    monkeypatch.setattr(os, 'replace', lost(replace))
+    monkeypatch.setattr(os, 'rename', lost(rename))
+    path = uploads.send('1.mp3', title='only copy')['path']
+    assert files(uploads.root) == [path]
+    undo = uploads.delete([path])['undo']
+    assert uploads.undo(undo) == {}
+    assert files(uploads.root) == [path] and os.path.getsize(os.path.join(uploads.root, path))
+
+
+def test_undo_works_after_a_crash_in_undo(uploads, monkeypatch):
+    path = uploads.send('1.mp3', title='x')['path']
+    undo = uploads.delete([path])['undo']
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'replace', lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
+        with pytest.raises(KeyboardInterrupt):
+            uploads.undo(undo)
+    assert os.path.getsize(os.path.join(uploads.root, path)) == 0
+    assert uploads.undo(undo) == {} and os.path.getsize(os.path.join(uploads.root, path))
+
+
+def test_delete_that_stops_midway_can_be_undone(uploads, monkeypatch):
+    paths = [uploads.send(f'{n}.mp3', into='A', title=str(n))['path'] for n in (1, 2, 3)]
+    rename = os.rename
+
+    def fail(source, target):
+        if not source.endswith('1.mp3'):
+            raise OSError(errno.EIO, 'gone')
+        rename(source, target)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'rename', fail)
+        with pytest.raises(ChangeError, match='could not write'):
+            uploads.delete(paths)       # Everything is back
+        assert files(uploads.root) == paths
+        patch.setattr(os, 'replace', fail)
+        patch.setattr(uploads, '_restore', lambda *_: False)
+        answer = uploads.delete(paths)
+    assert answer['partly'] and len(files(uploads.root)) == 3
+    assert uploads.undo(answer['undo']) == {} and files(uploads.root) == paths
+
+
+def test_delete_of_what_is_gone(uploads):
+    path = uploads.send('1.mp3')['path']
+    os.remove(os.path.join(uploads.root, path))
+    uploads.library.put('own.mp3')
+    uploads.library.scan()
+    with pytest.raises(ChangeError, match='no longer there'):
+        uploads.delete([path])
+
+
+def test_other_cover_does_not_stop_undo(uploads):
+    first = uploads.send('1.mp3', into='A', title='1')['path']
+    uploads.add_cover(io.BytesIO(PNG), len(PNG), first)
+    uploads.library.update()
+    undo = uploads.delete([first])['undo']
+    uploads.library.update()
+    second = uploads.send('2.mp3', into='A', title='2')['path']
+    uploads.add_cover(io.BytesIO(PNG), len(PNG), second)
+    uploads.library.update()
+    assert uploads.undo(undo) == {}
+    assert files(os.path.join(uploads.root, 'TinySonos', 'A')) == ['1.mp3', '2.mp3', 'cover.png']
+
+
+def test_clock_that_was_not_set(uploads, monkeypatch):
+    path = uploads.send('1.mp3')['path']
+    with monkeypatch.context() as patch:
+        patch.setattr(time, 'time', lambda: 3 * 86400.)
+        undo = uploads.delete([path])['undo']
+    uploads.check(1)
+    assert uploads.undo(undo) == {}
+
+
+def test_path_is_the_one_on_the_drive(uploads, monkeypatch):
+    """Many drives take "Back in Black" for "Back In Black" and keep the first one"""
+    listdir = os.listdir
+    monkeypatch.setattr(os, 'listdir', lambda path: ['BACK In Black' if name == 'Back in Black' else name for name in listdir(path)])
+    assert uploads.send('1.mp3', into='Back in Black')['path'] == 'TinySonos/BACK In Black/1.mp3'
+
+
+def test_new_song_has_no_corrections_of_another(uploads, edits):
+    uploads._on_new = edits.forget
+    path = uploads.send('track01.mp3', title='Old')['path']
+    uploads.library.update()
+    edits.change({path: {'title': 'Corrected', 'artist': 'Wrong'}})
+    undo = uploads.delete([path])['undo']
+    uploads.library.update()
+    assert uploads.undo(undo) == {} and path in edits.songs()       # The same song keeps them
+    uploads.library.update()
+    uploads.delete([path])
+    assert uploads.send('track01.mp3', title='New')['path'] == path
+    uploads.library.update()
+    assert [track['song'] for album in uploads.library.published.db.values() for track in album['tracks'].values()] == ['New']
+
+
+def test_limits_of_files(uploads, monkeypatch):
+    monkeypatch.setattr('src.uploads.MAX_SONG', 100)
+    with pytest.raises(FileError, match='too large'):
+        uploads.add(io.BytesIO(b'x' * 101), 101, 'x.mp3', '', False)
+    path = uploads.send('1.mp3', b'x' * 100)['path']
+    with pytest.raises(ChangeError, match='too large'):
+        uploads.add_cover(io.BytesIO(PNG), MAX_COVER + 1, path)
+
+    class Full(io.BytesIO):
+        def write(self, data):
+            raise OSError(errno.ENOSPC, 'full')
+    real = open
+
+    def opened(name, mode='r', **more):
+        if str(name).endswith('cover.png') and mode == 'xb':
+            real(name, mode).close()        # A part of it is there already
+            return Full()
+        return real(name, mode, **more)
+    monkeypatch.setattr('builtins.open', opened)
+    with pytest.raises(ChangeError, match='not enough space'):
+        uploads.add_cover(io.BytesIO(PNG), len(PNG), path)
+    monkeypatch.undo()
+    assert files(uploads.root) == [path]
+
+
 # -- Library -----------------------------------------------------------------
 
 def test_library_takes_over_single_files(folder):  # noqa: F811
@@ -362,10 +520,15 @@ def test_new_cover_has_a_new_address(folder, edits):  # noqa: F811
         assert album['owncover'] and album['thumbfile'] not in seen
         seen.add(album['thumbfile'])
         assert folder.cover(key)[0] == image == folder.cover(album['thumbfile'][11:-4])[0]
-        assert len(os.listdir(folder.data / 'covers')) == 1     # The previous one is gone
+    assert all(folder.cover(path[11:-4]) for path in seen)      # Songs in the queue still have a previous one
+    (folder.data / 'covers' / 'family.jpg').write_bytes(b'mine')
+    again = Edits(lambda: str(folder.data), lambda: None)       # After a restart
+    assert again.songs() and sorted(os.listdir(folder.data / 'covers')) == sorted(['family.jpg', edits._songs['x/1.mp3']['cover']])
     edits.change({'x/1.mp3': {'cover': ''}})
     folder.update()
-    assert folder.cover(key)[0] == JPEG and os.listdir(folder.data / 'covers') == []
+    assert folder.cover(key)[0] == JPEG
+    with pytest.raises(ChangeError, match='up to 20 MB'):
+        edits.set_cover(['x/1.mp3'], PNG + b'x' * MAX_COVER)
     with pytest.raises(ChangeError):
         edits.set_cover(['x/1.mp3'], b'<svg onload=alert(1)>')
 
@@ -465,6 +628,40 @@ def test_correct_delete_and_undo(server, web):  # noqa: F811
     wait_for(lambda: web.album('Help!'))
 
 
+def test_covers_and_artists_after_a_correction(server, web):  # noqa: F811
+    for n in (1, 2):
+        web(f'/music/upload?name={n}.mp3&folder=K', body=mp3(title=str(n), artist='R', albumartist='R', album='K', track=n, cover=JPEG))
+    wait_for(lambda: web.album('K') and len(web.get('/album/' + web.album('K'))['tracks']) == 2)
+    song = web.get('/album/' + web.album('K'))['tracks']['1']['key']
+    web('/music/edit', {'song': song, 'artist': 'Guest'})
+    web.get('/albumadd/' + web.album('K'))
+    wait_for(lambda: len(web.get('/queue')) == 1 and web.get('/playing').get('title'))
+    for before, name in (('', 'Band'), ('Band', '')):
+        web('/music/edit', {'album': web.album('K' + before), 'title': 'K' + name, 'artist': name})
+        wait_for(lambda: web.album('K' + name) and web.get('/album/' + web.album('K' + name))['tracks']['2']['artist'] == (name or 'R'))
+        assert web.get('/album/' + web.album('K' + name))['tracks']['1']['artist'] == 'Guest'
+    httpd, base = serve(server, server.mediahandler)
+    for shown in (web.get('/playing'), web.get('/queue')[0]):
+        assert requests.get(base + shown['album_art'].split(f':{server.MEDIAPORT}')[1], timeout=5).content == JPEG
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_error_of_one_file_says_so(server, web, monkeypatch):  # noqa: F811
+    """The page goes on with the next file then"""
+    assert web('/music/upload?name=x.html', body=b'x').json()['file'] is True
+    monkeypatch.setattr(server, 'UPLOADS', False)
+    assert 'file' not in web('/music/upload?name=x.mp3', body=mp3()).json()
+
+
+def test_too_large_upload_is_refused_at_once(web):
+    with upload_by_hand(web, MAX_SONG + 1) as connection:
+        answer = connection.recv(1000)
+        while not answer.endswith(b'}'):        # It can come in parts
+            answer += connection.recv(1000) or pytest.fail(f'incomplete: {answer}')
+    assert b' 413 ' in answer and b'"file": true' in answer
+
+
 def test_own_files_can_be_corrected_but_not_deleted(web):
     key = web.album('Home')
     answer = web('/music/delete', {'album': key})
@@ -486,8 +683,11 @@ def test_refused_files(web, path, headers, status):
 
 @pytest.mark.parametrize('path, data', [
     ('/music/edit', {}), ('/music/edit', {'album': 'no', 'title': 'x'}), ('/music/edit', {'song': 'no', 'title': 'x'}),
+    ('/music/edit', {'album': 'Home', 'title': 5}), ('/music/edit', {'album': 'Home', 'title': 'x' * 201}),
     ('/music/delete', {}), ('/music/delete', {'song': None}), ('/music/undo', {}), ('/music/nocover', {'album': [1]})])
 def test_refused_changes(web, path, data):
+    if data.get('album') == 'Home':
+        data = {**data, 'album': web.album('Home')}
     assert web(path, data).status_code == 409
 
 
@@ -556,7 +756,7 @@ def test_connection_that_breaks_leaves_nothing(web):
     (dict(IN_CONTAINER=True), 'must be in a volume')])
 def test_reasons_against_uploads(server, web, monkeypatch, change, text):  # noqa: F811
     assert web.get('/music/status') == {'uploads': True, 'uploads_problem': '', 'editing': True, 'folder': '/_music/TinySonos/',
-                                        'types': list(server.MUSIC), 'pin': False}
+                                        'types': list(server.MUSIC), 'pin': False, 'editing_problem': ''}
     for name, value in change.items():
         monkeypatch.setattr(server, name, value)
     status = web.get('/music/status')

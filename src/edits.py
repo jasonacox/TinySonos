@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 from typing import Callable, Dict, Iterable, Optional
 
@@ -69,6 +70,14 @@ class Edits:
             self._change(changes)
         self._on_change()
 
+    def forget(self, path: str):
+        """Another song is at this path now, so what was corrected there is not meant for it"""
+        if path in self.songs():
+            try:
+                self.change({path: dict.fromkeys(FIELDS, '')})
+            except ChangeError as e:
+                log.error(f"{path!r} still has the corrections of another song: {e}")
+
     def set_cover(self, paths: Iterable[str], data: bytes):
         """Use this image as the cover of these songs"""
         name = hashlib.sha256(data).hexdigest()[:24] + cover_type(data)
@@ -93,6 +102,7 @@ class Edits:
                     songs = json.load(f)['songs']
                 self._songs = {path: {field: edit[field] for field in FIELDS if isinstance(edit.get(field), str)}
                                for path, edit in songs.items()}
+                self._remove_unused(os.path.join(folder, self.COVER_FOLDER))
             except FileNotFoundError:
                 self._songs = {}
             except Exception as e:
@@ -115,13 +125,14 @@ class Edits:
         except OSError as e:
             self._failed(e)
         self._songs = songs
-        self._remove_unused(os.path.join(folder, self.COVER_FOLDER))
 
     def _remove_unused(self, folder: str):
+        """Only at the start, because songs in the queue can still have a previous cover"""
         used = {edit.get('cover') for edit in self._songs.values()}
         try:
             for name in os.listdir(folder):
-                if name not in used:
+                # Only what set_cover() wrote: others can use this folder as well
+                if name not in used and re.fullmatch(r'[0-9a-f]{24}\.(jpg|png)(\.new)?', name):
                     os.remove(os.path.join(folder, name))
         except OSError as e:
             log.debug(f"Unused covers stay: {e}")
