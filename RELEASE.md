@@ -5,7 +5,6 @@
 Ideas in rough order. Suggestions and pull requests are welcome.
 
 ### Next
-- [ ] **Upload music in the page**
 - [ ] **Keep the queue** when TinySonos restarts or is updated
 
 ### Later
@@ -19,7 +18,25 @@ Ideas in rough order. Suggestions and pull requests are welcome.
 
 ---
 
-## v0.6.0 - Your Playlists (Current)
+## v0.7.0 - Add Your Music (Current)
+
+### ✨ New
+- **Add music in the page**: songs or whole folders, from a phone, tablet or computer, with progress. Songs that are there already are skipped. Together with v0.5.0 and v0.6.0, no other program is needed any more.
+- **Correct names and covers** of albums and songs. The files are never changed for this.
+- **Delete** music that was added in the page, with undo.
+- The optional PIN protects all of this as well.
+
+Adding music is off until you set `UPLOADS=True` and let TinySonos write to the music folder, so existing installations stay as they are.
+
+### 🔧 API and Settings
+- `/music/status` tells what can be changed. Changes are `POST` requests, see [API.md](API.md#change-music).
+- What is added goes into the folder `TinySonos` in the music folder. Nothing else in the music folder is written, moved or deleted.
+- Playlists show the current names of songs in the library.
+- With a Plex export, music can not be added or corrected here. `LIBRARY=folder` reads the files instead.
+
+---
+
+## v0.6.0 - Your Playlists
 
 ### ✨ New
 - **Playlists in the page**: create, rename, sort and delete them, add any song, album or playlist, and save the queue as one. Removing and deleting can be undone.

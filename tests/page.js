@@ -5,7 +5,7 @@ const assert = require('assert'), fs = require('fs'), path = require('path'), vm
 const wait = ms => new Promise(done => setTimeout(done, ms || 0));
 
 function open(answers) {
-    const elements = {}, listeners = {}, posts = [], gets = [];
+    const elements = {}, listeners = {}, posts = [], gets = [], sent = [];
     const element = id => {
         const classes = new Set();
         return {
@@ -34,6 +34,24 @@ function open(answers) {
         },
         EventSource: function () { this.addEventListener = () => {}; },
         Image: function () {},
+        addEventListener() {}, URL: {createObjectURL: () => '', revokeObjectURL() {}},
+        XMLHttpRequest: function () {
+            const headers = {};
+            this.upload = {};
+            this.open = (method, url) => { this.url = url; };
+            this.setRequestHeader = (name, value) => { headers[name] = value; };
+            this.abort = () => { this.stopped = true; this.onabort(); };
+            this.send = file => {
+                sent.push({url: this.url, headers: headers, file: file});
+                Promise.resolve(answers(this.url, sent[sent.length - 1])).then(answer => {
+                    if (this.stopped) return;
+                    if (this.upload.onprogress) this.upload.onprogress({loaded: file.size});
+                    if (!answer) return this.onerror();
+                    this.responseText = JSON.stringify(answer);
+                    this.onload();
+                });
+            };
+        },
         fetch(url, options) {
             const post = options && options.method === 'POST';
             if (post) posts.push({url: url, headers: options.headers, data: JSON.parse(options.body)}); else gets.push(url);
@@ -48,11 +66,21 @@ function open(answers) {
         listeners.click({target: button});
         return wait(5);
     };
-    return {$, posts, gets, tap, sheet: () => $('sheet').hidden ? '' : $('sheet-body').innerHTML,
+    const drop = async files => {
+        listeners.drop({preventDefault() {}, dataTransfer: {files: files, items: []}});
+        await wait(20);
+    };
+    const pick = async (id, files) => {
+        $(id).listeners.change({target: {files: files, value: 'x'}});
+        await wait(20);
+    };
+    return {$, posts, gets, sent, drop, pick, tap, sheet: () => $('sheet').hidden ? '' : $('sheet-body').innerHTML,
             message: () => $('toast').firstElementChild.textContent, busy: () => $('sheet-body').classList.contains('busy'),
             submit: name => { $('name').value = name; $('name-form').listeners.submit({preventDefault() {}}); return wait(5); },
             enter: async digits => { for (const digit of digits) await tap('', {digit: digit}); await tap('pin-ok'); }};
 }
+
+const file = (name, size, folder) => ({name: name, size: size, webkitRelativePath: folder ? folder + '/' + name : ''});
 
 // A server with two playlists, that wants a PIN if one is given
 function server(options) {
@@ -60,6 +88,11 @@ function server(options) {
     return (url, post) => {
         if (post && options.late) { const late = options.late; return wait(late).then(() => server(Object.assign({}, options, {late: 0}))(url, post)); }
         if (post && options.pin && post.headers['X-TinySonos-PIN'] !== options.pin) return {Error: post.headers['X-TinySonos-PIN'] ? 'Wrong PIN' : 'Enter the PIN', pin: true};
+        const upload = /^\/music\/upload\?name=(.*?)&/.exec(url);
+        if (upload && options.upload) return options.upload(decodeURIComponent(upload[1]), url);
+        if (upload) return {Response: 'OK', result: 'added', path: 'TinySonos/x/' + decodeURIComponent(upload[1])};
+        if (url === '/music/status') return {uploads: !!options.uploads, uploads_problem: options.uploads === '' ? 'Mounted :ro.' : '', editing: !!options.uploads, folder: '/_music/TinySonos/', types: ['.mp3', '.flac'], pin: !!options.pin};
+        if (url === '/album/1') return {title: 'Album', artist: 'Artist', owncover: true, tracks: {1: {key: 'a', song: 'One', artist: 'Artist', path: [options.mine || '/_music/TinySonos/1.mp3']}}};
         if (post && options.error) return {Error: options.error};
         if (post) return {Response: 'OK', file: 'Mine.m3u8', added: 1, undo: 7};
         if (url === '/albumlist/') return wait(options.slowLibrary).then(() => [{key: 1, title: 'Album', artist: 'Artist'}]);
@@ -182,6 +215,104 @@ const tests = {
         assert.ok(page.$('queue').innerHTML.includes('Clear') && !page.$('queue').innerHTML.includes('save-queue'));
         await wait(80);
         assert.ok(page.$('queue').innerHTML.includes('save-queue'));
+    },
+    async 'a folder is sent song by song, and its cover last'() {
+        const page = open(server({uploads: true}));
+        await wait(20);
+        assert.ok(page.$('library').innerHTML.includes('id="add-music"'));
+        await page.tap('add-music');
+        await page.pick('pick-folder', [file('b #&.mp3', 10, 'A/CD 1'), file('cover.jpg', 5, 'A'), file('notes.txt', 5, 'A'), file('.x.mp3', 5, 'A'), file('c.FLAC', 10, 'A/CD 1')]);
+        assert.deepStrictEqual(page.posts.map(post => [post.url, post.data]), [['/music/check', {size: 20}]]);
+        assert.deepStrictEqual(page.sent.map(sent => sent.url), ['/music/upload?name=b%20%23%26.mp3&folder=A%2FCD%201', '/music/upload?name=c.FLAC&folder=A%2FCD%201',
+            '/music/foldercover?beside=TinySonos%2Fx%2Fb%20%23%26.mp3']);
+        assert.strictEqual(page.sent[0].headers['Content-Type'], 'application/octet-stream');
+        assert.ok(page.sheet().includes('2 songs added') && page.$('upload-status').hidden);
+    },
+    async 'songs that are there already are named and can be added anyway'() {
+        const results = {'a.mp3': 'same', 'b<.mp3': 'similar', 'c.mp3': 'added'};
+        const page = open(server({uploads: true, upload: (name, url) => ({result: url.includes('again') ? 'added' : results[name], path: 'p'})}));
+        await wait(20);
+        await page.drop([file('a.mp3', 1), file('b<.mp3', 1), file('c.mp3', 1)]);
+        assert.ok(/1 song added, 1 already there, 1 perhaps already there/.test(page.sheet()) && page.sheet().includes('b&lt;.mp3'));
+        await page.tap('add-similar');
+        await wait(20);
+        assert.strictEqual(page.sent[3].url, '/music/upload?name=b%3C.mp3&folder=&again=1');
+        assert.ok(page.sheet().includes('1 song added<'));
+    },
+    async 'songs that fail are listed and can be sent again'() {
+        let broken = true;
+        const page = open(server({uploads: true, upload: name => broken && name !== 'ok.mp3' ? {Error: 'No <space>'} : {result: 'added', path: 'p'}}));
+        await wait(20);
+        await page.drop(['ok.mp3', '1.mp3', '2.mp3', '3.mp3', '4.mp3', '5.mp3'].map(name => file(name, 1)));
+        assert.strictEqual(page.sent.length, 4);        // Not the rest, after three in a row
+        assert.ok(page.sheet().includes('1 song added, 5 not added') && page.sheet().includes('No &lt;space&gt;'));
+        broken = false;
+        await page.tap('retry-upload');
+        await wait(30);
+        assert.ok(page.sheet().includes('5 songs added'));
+    },
+    async 'an upload can be stopped and goes on while the sheet is closed'() {
+        const page = open(server({uploads: true, upload: name => wait(name === 'a.mp3' ? 30 : 500).then(() => ({result: 'added', path: 'p'}))}));
+        await wait(20);
+        await page.drop([file('a.mp3', 1), file('b.mp3', 1), file('c.mp3', 1)]);
+        assert.ok(page.$('upload-status').textContent.includes('1 of 3'));
+        await page.tap('', {close: ''});
+        await wait(40);
+        assert.ok(page.$('upload-status').textContent.includes('2 of 3'));
+        await page.tap('upload-status');
+        await page.tap('stop-upload');
+        await wait(20);
+        assert.ok(page.sheet().includes('1 song added, 2 not added') && page.sent.length === 2);
+    },
+    async 'the PIN is asked before anything is sent, and again if it expired'() {
+        const page = open(server({uploads: true, pin: '2468'}));
+        await wait(20);
+        await page.drop([file('a.mp3', 1)]);
+        assert.strictEqual(page.sent.length, 0);
+        await page.enter('2468');
+        await wait(20);
+        assert.deepStrictEqual(page.sent.map(sent => sent.headers['X-TinySonos-PIN']), ['2468']);
+        assert.ok(page.sheet().includes('1 song added'));
+    },
+    async 'only what was changed is corrected'() {
+        const page = open(server({uploads: true}));
+        await wait(20);
+        await page.tap('', {correct: 'album', key: '1', from: '1'});
+        page.$('edit-title').value = 'New ';
+        page.$('edit-artist').value = 'Artist';
+        page.$('edit-form').listeners.submit({preventDefault() {}});
+        await wait(5);
+        await page.tap('', {correct: 'song', key: 'a', from: '1'});
+        page.$('edit-title').value = '';
+        page.$('edit-artist').value = 'Artist';
+        page.$('edit-form').listeners.submit({preventDefault() {}});
+        await wait(5);
+        assert.deepStrictEqual(page.posts.map(post => [post.url, post.data]), [['/music/edit', {album: '1', title: 'New'}], ['/music/edit', {song: 'a', title: ''}]]);
+        assert.strictEqual(page.sheet(), '');
+    },
+    async 'only music that was added here can be deleted'() {
+        const page = open(server({uploads: true}));
+        await wait(20);
+        await page.tap('', {correct: 'album', key: '1', from: '1'});
+        assert.ok(page.sheet().includes('original-cover'));
+        await page.tap('delete-music');
+        assert.strictEqual(page.message(), 'Deleted Album');
+        page.$('toast').lastElementChild.onclick();
+        assert.deepStrictEqual(page.posts.map(post => [post.url, post.data]), [['/music/delete', {album: '1'}], ['/music/undo', {id: 7}]]);
+        const other = open(server({uploads: true, mine: '/_music/own/1.mp3'}));
+        await wait(20);
+        await other.tap('', {correct: 'album', key: '1', from: '1'});
+        assert.ok(other.sheet().includes('edit-title') && !other.sheet().includes('delete-music'));
+    },
+    async 'without uploads nothing is offered'() {
+        const page = open(server({uploads: ''}));
+        await wait(20);
+        await page.tap('', {song: 'a', name: 'One', detail: '', from: '1'});
+        assert.ok(!/add-music|data-correct/.test(page.$('library').innerHTML + page.sheet()));
+        await page.drop([file('a.mp3', 1)]);
+        assert.strictEqual(page.posts.length + page.sent.length, 0);
+        await page.tap('open-more');
+        assert.ok(page.sheet().includes('Mounted :ro.'));
     },
     async 'nothing is offered that can not be saved'() {
         const page = open(server({editing: false}));

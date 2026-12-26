@@ -41,15 +41,19 @@ from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from socketserver import ThreadingMixIn 
 from RangeHTTPServer import RangeRequestHandler  # type: ignore
 from queue import Empty
+from urllib.parse import parse_qs, urlsplit
 from soco.events import event_listener
 import soco # type: ignore
 
-from src.library import MusicFolder, URL_PREFIX
+from src.changes import ChangeError, plain_text
+from src.edits import Edits
+from src.library import MAX_COVER, MUSIC, UPLOADS as UPLOAD_FOLDER, MusicFolder, URL_PREFIX
 from src.pin import Pin
 from src.playlists import Playlists, PlaylistError, find_m3u, list_m3u, read_m3u, song_path
 from src.search import SongIndex
+from src.uploads import MAX_SONG, Uploads
 
-BUILD = "0.6.0"  # Playlists in the page
+BUILD = "0.7.0"  # Add music in the page
 
 # Defaults
 APIPORT = 8001
@@ -57,6 +61,7 @@ MEDIAPORT = 54000
 DEBUGMODE = False
 MEDIAPATH = "/Volumes/Plex"  # Location of media files
 MAXPAYLOAD = 4000            # Reject payload if above this size
+PATIENCE = 60                # Seconds without data until an upload is given up
 DROPPREFIX = ["/media"]      # Optional - Omit media filename prefix(es)
 
 # Environment config
@@ -73,6 +78,7 @@ DEBUGMODE = os.getenv("DEBUGMODE", str(DEBUGMODE)).lower() in ("true", "1", "yes
 
 DATAPATH = os.getenv("DATAPATH")
 PLAYLISTPATH = os.getenv("PLAYLISTPATH")    # For the playlists made in the page, otherwise in DATAPATH
+UPLOADS = os.getenv("UPLOADS", "").lower() in ("true", "1", "yes", "on")    # Music can be added in the page
 IN_CONTAINER = bool(os.getenv("TINYSONOS_CONTAINER"))  # Set by the Dockerfile
 pin = Pin(os.getenv("PIN"))
 
@@ -315,7 +321,8 @@ def folder_status_changed(status):
     if not use_plex_export():
         sse_broadcast('library_status', status)
 
-music_folder = MusicFolder(MEDIAPATH, find_datapath, library_from_folder, folder_status_changed)
+music_folder = MusicFolder(MEDIAPATH, find_datapath, library_from_folder, folder_status_changed,
+                           lambda: edits.songs())
 
 def load_db():
     """
@@ -369,6 +376,16 @@ def lasts(folder):
         folder = os.path.dirname(folder)
     return not IN_CONTAINER or folder != os.path.dirname(folder)    # The root is a mount as well
 
+def data_folder(what):
+    """ Returns DATAPATH for what the page changes. Raises ChangeError if it would not last. """
+    data = find_datapath()
+    if data is None:
+        raise ChangeError("TinySonos has no folder to write to. Set DATAPATH.")
+    data = os.path.abspath(data)
+    if not lasts(data):
+        raise ChangeError("To keep %s, add -v tinysonos:%s to the docker run command." % (what, data))
+    return data
+
 def playlist_folder():
     """ Returns the folder for the playlists made in the page. Raises PlaylistError if they would not last. """
     if PLAYLISTPATH:
@@ -377,13 +394,10 @@ def playlist_folder():
         if not lasts(folder):
             raise PlaylistError("To keep playlists, PLAYLISTPATH must be in a volume of the container.")
     else:
-        data = find_datapath()
-        if data is None:
-            raise PlaylistError("TinySonos has no folder to write to. Set DATAPATH.")
-        data = os.path.abspath(data)
-        if not lasts(data):
-            raise PlaylistError("To keep playlists, add -v tinysonos:%s to the docker run command." % data)
-        folder = os.path.join(data, "playlists")
+        try:
+            folder = os.path.join(data_folder("playlists"), "playlists")
+        except ChangeError as e:
+            raise PlaylistError(str(e))
         try:
             os.makedirs(folder, exist_ok=True)
         except OSError:
@@ -395,6 +409,112 @@ def playlist_folder():
 playlists = Playlists(playlist_folder, MEDIAPATH, lambda: list_m3u(M3UPATH),
                       lambda: sse_broadcast('playlists_changed', {}))
 
+def edits_folder():
+    """ Returns the folder for corrections of names and covers. Raises ChangeError if there is none. """
+    if use_plex_export():
+        raise ChangeError("The names come from the Plex export. Change them in Plex.")
+    return data_folder("corrections")
+
+edits = Edits(edits_folder, lambda: music_folder.changed())
+
+def check_uploads():
+    """ Raises ChangeError if no music can be added now """
+    if not UPLOADS:
+        raise ChangeError("Adding music is switched off.")
+    if use_plex_export():
+        raise ChangeError("The music comes from a Plex export. Set LIBRARY=folder to add music here.")
+    folder = os.path.abspath(MEDIAPATH)
+    if not os.path.isdir(folder):
+        raise ChangeError("The music folder is not available.")
+    if not lasts(folder):
+        raise ChangeError("To keep music, %s must be in a volume of the container." % folder)
+    if music_folder.error and not os.path.isdir(os.path.join(folder, UPLOAD_FOLDER)):
+        # Perhaps a drive is not connected, and the music would go to the folder below it
+        raise ChangeError(music_folder.error + ".")
+    if not os.access(folder, os.W_OK):
+        raise ChangeError("TinySonos can not write to the music folder. With Docker, mount it without :ro.")
+
+uploads = Uploads(music_folder, check_uploads)
+
+def music_status():
+    """ What the page can do with the music, and why not """
+    adding, editing = uploads.problem(), edits.problem()
+    if not pin.valid:
+        adding = editing = "The PIN must have 4 to 12 digits."
+    return {'uploads': not adding, 'uploads_problem': adding if UPLOADS else '', 'editing': not editing,
+            'folder': URL_PREFIX + UPLOAD_FOLDER + '/', 'types': MUSIC}
+
+def album_of(data):
+    """ Returns the album that a request names as {"album": key}. Raises ChangeError if there is none. """
+    album = db.get(str(data.get('album')))
+    if album is None or use_plex_export():
+        raise ChangeError("This album is no longer there")
+    return album
+
+def tracks_of(data):
+    """ Returns the songs that a request names as {"album": key} or {"song": key} """
+    if 'song' not in data:
+        return list(album_of(data)['tracks'].values())
+    key = str(data['song'])
+    album = db.get(str(db_songkey.get(key, [None])[0]), {})
+    tracks = [track for track in album.get('tracks', {}).values() if track['key'] == key]
+    if not tracks or use_plex_export():
+        raise ChangeError("This song is no longer there")
+    return tracks
+
+def file_of(track):
+    """ Path of a song in the music folder """
+    return track['path'][0][len(URL_PREFIX):]
+
+def edit_music(data):
+    """ Correct the names of a song or an album. Only names that are given change. """
+    names = {}
+    for field in ('title', 'artist'):
+        if field in data:
+            names[field] = plain_text(data[field])
+            if len(names[field]) > 200:
+                raise ChangeError("This name is too long")
+    tracks = tracks_of(data)
+    if 'song' in data:
+        changes = {file_of(track): names for track in tracks}
+    else:
+        album, changes = album_of(data), {}
+        for track in tracks:
+            change = {new: names[old] for old, new in (('title', 'album'), ('artist', 'albumartist')) if old in names}
+            # An album has the same artist on every song, unless it is a compilation
+            if 'artist' in names and (not names['artist'] or track['artist'] == album['artist']):
+                change['artist'] = names['artist']
+            changes[file_of(track)] = change
+    edits.change(changes)
+    return {}
+
+# Changes of the music: what each request does with its JSON data
+MUSIC_CHANGES = {
+    '/music/check': lambda data: uploads.check(data.get('size')),
+    '/music/edit': edit_music,
+    '/music/nocover': lambda data: edits.change({file_of(track): {'cover': ''} for track in tracks_of(data)}) or {},
+    '/music/delete': lambda data: uploads.delete([file_of(track) for track in tracks_of(data)]),
+    '/music/undo': lambda data: uploads.undo(data.get('id')),
+}
+
+def set_cover(stream, length, options):
+    """ Use an image as the cover of an album """
+    paths = [file_of(track) for track in album_of(options)['tracks'].values()]
+    data = stream.read(length)
+    if len(data) != length:
+        raise ChangeError("The upload was interrupted")
+    edits.set_cover(paths, data)
+    return {}
+
+# Requests that send a file: its largest size, and what they do with it and the options in the address
+FILES = {
+    '/music/upload': (MAX_SONG, lambda stream, length, options: uploads.add(
+        stream, length, options.get('name', ''), options.get('folder', ''), 'again' in options)),
+    '/music/foldercover': (MAX_COVER, lambda stream, length, options: uploads.add_cover(
+        stream, length, options.get('beside', ''))),
+    '/music/cover': (MAX_COVER, set_cover),
+}
+
 def find_playlist(name):
     """ Returns the path of a playlist, made in the page or in M3UPATH, or None """
     return playlists.path(name) or find_m3u(M3UPATH, name)
@@ -403,30 +523,43 @@ def read_playlist(name):
     """ Returns the songs of a playlist, or None """
     path = find_playlist(name)
     try:
-        return read_m3u(path, MEDIAPATH) if path else None
+        return [with_current_names(song) for song in read_m3u(path, MEDIAPATH)] if path else None
     except OSError as e:
         log.warning(f"Playlist not read: {e}")
         return None
 
 def song_for_queue(song):
     """ Add what the queue needs to a song with a path on the music server """
-    akey = song.get('akey')
-    cover = akey and controller.has_cover(akey)
     return {**song, 'path': "http://%s:%d%s" % (MEDIAHOST, MEDIAPORT, requests.utils.quote(song['path'])),
-            'album_art': "http://%s:%d/album-art/%s.png" % (MEDIAHOST, MEDIAPORT, akey) if cover else None}
+            'album_art': controller.cover_url(song.get('akey'))}
+
+def with_current_names(song):
+    """ A playlist keeps the names from the time when the song was added: use those of the library """
+    key = str(song.get('skey'))
+    if use_plex_export() or key not in db_songkey:
+        return song
+    current = library_entry(key)
+    if not current or current['path'] != song.get('path'):
+        return song
+    return {**song, **{field: current[field] for field in ('title', 'artist', 'album', 'akey')}}
 
 def library_song(key):
     """ Returns a song of the library for the queue, or None """
+    song = library_entry(key)
+    return song and song_for_queue(song)
+
+def library_entry(key):
+    """ Returns a song of the library, or None """
     albumkey = db_songkey.get(key, [None])[0]
     album = db.get(str(albumkey), {})
     item = next((track for track in album.get('tracks', {}).values() if track.get('key') == key), None)
     if item is None:
         return None
-    return song_for_queue({
+    return {
         'id': item['key'], 'title': item['song'], 'artist': item['artist'], 'length': item['length'],
         'album': album['title'], 'akey': albumkey, 'skey': key,
         # One slash, or the controller does not recognize the file when Sonos asks for it
-        'path': '/' + item['path'][0].lstrip('/')})
+        'path': '/' + item['path'][0].lstrip('/')}
 
 def songs_for_playlist(what):
     """ Returns the songs that a request names, as {"song": key}, {"album": key}, {"queued": qid}, {"queue": true} or {"playlist": file} """
@@ -536,6 +669,24 @@ class mediahandler(RangeRequestHandler):
 
 ## API Server Handler
 
+class Body:
+    """The body of a request, which ends where the browser said"""
+    def __init__(self, stream, length):
+        self.stream, self.left = stream, length
+
+    def read(self, size):
+        data = self.stream.read(min(size, self.left))
+        self.left -= len(data)
+        return data
+
+    def skip(self):
+        """Read the rest"""
+        try:
+            while self.left and self.read(1 << 18):
+                pass
+        except OSError:
+            pass
+
 class apihandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         if DEBUGMODE:
@@ -563,9 +714,10 @@ class apihandler(BaseHTTPRequestHandler):
             log.error(f"Error handling request: {e}")
 
     def do_POST(self):
-        """Change playlists. Everything that changes files is a POST request with JSON."""
+        """Change playlists and music. Everything that changes files is a POST request, with JSON or a file."""
         serverstats['posts'] += 1
-        status, answer = self.change()
+        address = urlsplit(self.path)
+        status, answer = self.receive(address) if address.path in FILES else self.change()
         if "Error" in answer:
             serverstats['errors'] += 1
         payload = json.dumps(answer).encode()
@@ -584,7 +736,7 @@ class apihandler(BaseHTTPRequestHandler):
         # Other websites can not send JSON here, because browsers ask first
         if self.headers.get_content_type() != 'application/json':
             return 415, {"Error": "The request must be JSON"}
-        action = PLAYLIST_CHANGES.get(self.path)
+        action = PLAYLIST_CHANGES.get(self.path) or MUSIC_CHANGES.get(self.path)
         if action is None:
             return 404, {"Error": "Not found"}
         refused = pin.refuse(self.headers.get('X-TinySonos-PIN'), self.client_address[0])
@@ -596,13 +748,36 @@ class apihandler(BaseHTTPRequestHandler):
                 raise ValueError
         except (ValueError, RecursionError):
             return 400, {"Error": "The request is not valid"}
+        return self.answer(lambda: action(data))
+
+    def answer(self, action):
+        """Carry out a change; returns (status, answer)"""
         try:
-            return 200, {"Response": "OK", **action(data)}
-        except PlaylistError as e:
+            return 200, {"Response": "OK", **action()}
+        except ChangeError as e:
             return 409, {"Error": str(e)}
         except Exception as e:
-            log.error(f"Error changing playlists: {type(e).__name__} {e}")
-            return 500, {"Error": "The playlist could not be changed"}
+            log.error(f"Error in {self.path}: {type(e).__name__} {e}")
+            return 500, {"Error": "This could not be changed"}
+
+    def receive(self, address):
+        """Receive a file with a POST request; returns (status, answer)"""
+        limit, action = FILES[address.path]
+        length = self.headers.get('Content-Length', '')
+        if not re.fullmatch('[0-9]{1,12}', length) or int(length) > limit:
+            return 413, {"Error": "This file is too large"}
+        self.connection.settimeout(PATIENCE)    # A device that is gone must not keep this waiting
+        body = Body(self.rfile, int(length))
+        # Other websites can not send this type, because browsers ask first
+        if self.headers.get('Content-Type') != 'application/octet-stream':
+            result = 415, {"Error": "The request must be a file"}
+        else:
+            refused = pin.refuse(self.headers.get('X-TinySonos-PIN'), self.client_address[0])
+            options = {name: values[0] for name, values in parse_qs(address.query).items()}
+            result = (403, {"Error": refused, "pin": True}) if refused else \
+                self.answer(lambda: action(body, int(length), options))
+        body.skip()     # Otherwise the browser does not get to see the answer
+        return result
 
     def do_GET(self):
         global musicqueue, zone, sonos, shuffle, repeat, state, stop, playing
@@ -926,9 +1101,10 @@ class apihandler(BaseHTTPRequestHandler):
             try:
                 if playlistfile in playlists.files():
                     shown = {**playlists.read(playlistfile), "editable": pin.valid}
+                    shown["songs"] = [with_current_names(song) for song in shown["songs"]]
                 else:
                     path = find_playlist(playlistfile)
-                    shown = {"songs": read_m3u(path, MEDIAPATH), "editable": False} if path else {"Error": "Playlist not found"}
+                    shown = {"songs": list(map(with_current_names, read_m3u(path, MEDIAPATH))), "editable": False} if path else {"Error": "Playlist not found"}
                 for song in shown.get("songs", []):
                     song["known"] = str(song["skey"]) in db_songkey
                 message = json.dumps(shown)
@@ -1047,6 +1223,8 @@ class apihandler(BaseHTTPRequestHandler):
                 message = json.dumps(None)   
         elif self.path == "/db":
             message = json.dumps(db)  
+        elif self.path == "/music/status":
+            message = json.dumps({**music_status(), "pin": pin.needed})
         elif self.path == "/library":
             message = json.dumps(library_status())
         elif self.path == "/loaddb":

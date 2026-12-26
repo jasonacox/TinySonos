@@ -196,6 +196,8 @@ flowchart TD
 | **Database Operations** | [GET /db](#get-db) | Get entire music database (for debugging) |
 | | [GET /library](#get-library) | Source and state of the music library |
 | | [GET /loaddb](#get-loaddb) | Load the Plex export again, or look for new music |
+| **Change Music** | [GET /music/status](#get-musicstatus) | What can be added, corrected and deleted |
+| | [POST /music/...](#change-music) | Add, correct and delete music |
 
 ---
 
@@ -917,6 +919,52 @@ Load a Plex export again, or look for changes in the music folder. The latter go
 **Response:**
 ```json
 {"Response": "OK"}
+```
+
+#### GET /music/status
+What can be done with the music, for the page.
+
+**Response:**
+```json
+{
+    "uploads": true,
+    "uploads_problem": "",
+    "editing": true,
+    "folder": "/_music/TinySonos/",
+    "types": [".mp3", ".flac"],
+    "pin": false
+}
+```
+
+- `uploads` - Music can be added and deleted. `uploads_problem` says why not, if `UPLOADS` is set.
+- `editing` - Names and covers can be corrected
+- `folder` - Start of the path of songs that can be deleted
+- `pin` - Changes need the PIN
+
+#### Change Music
+These are `POST` requests with `Content-Type: application/json`. If a PIN is set, it goes into the header `X-TinySonos-PIN`.
+
+| Path | Data | Response also has |
+|------|------|-------------------|
+| `/music/check` | `size` in bytes of everything to add | |
+| `/music/edit` | `album` or `song`, and `title`, `artist` or both. An empty name brings back the one of the file. | |
+| `/music/nocover` | `album`, to use its original cover | |
+| `/music/delete` | `album` or `song` | `undo` |
+| `/music/undo` | `id`, the text from `undo` | |
+
+These send one file as the body, with `Content-Type: application/octet-stream`:
+
+| Path | Options in the address | Response also has |
+|------|------------------------|-------------------|
+| `/music/upload` | `name` of the file, optional `folder` it was in, `again=1` to add it if it seems to be there | `result`, `path` |
+| `/music/foldercover` | `beside`, the `path` of a song that was just added | `result` |
+| `/music/cover` | `album` | |
+
+`result` is `added`, `same` if the same file is in the library, or `similar` if there is another file with the same title, artist, album, track number and length. The library has a change after a few seconds, and the event `library_changed` tells it.
+
+**Example:**
+```bash
+curl "http://localhost:8001/music/upload?name=song.mp3" -H "Content-Type: application/octet-stream" --data-binary @song.mp3
 ```
 
 ---

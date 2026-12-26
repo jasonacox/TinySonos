@@ -28,6 +28,7 @@ let albums = null, recent = [];     // albums is null until loaded
 let playlists = [];         // {file, editable}
 let editing = {on: false, problem: ''};      // Whether playlists can be changed here, and why not
 let library = {scanning: false, songs: 0, done: 0, total: 0, error: ''};
+let music = {uploads: false, uploads_problem: '', editing: false, folder: '', types: []};    // What can be done with the music here
 let libraryMoved = 0;       // Time when the list changed by itself
 let tab = 'music';
 let live = false;           // Server-sent events are connected
@@ -125,27 +126,28 @@ function send(path) {
 }
 const quiet = () => {};     // For send(): the user has been told already
 
-// Change a playlist. Asks for the PIN if the server wants one.
+// Send a request that can need the PIN. request gets the PIN and returns a promise of the answer.
 let pin = '';
 const PIN_TIME = 10 * 60;       // Seconds until it has to be entered again, on a screen that everybody uses
-function change(action, data) {
+function withPin(request) {
     const used = pin;
-    const request = fetch('/playlists/' + action, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json', 'X-TinySonos-PIN': pin},
-        body: JSON.stringify(data)
-    }).then(response => response.json());
-    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 15000));
-    return Promise.race([request, timeout]).catch(error => {
-        console.error(action, error);
-        toast('That did not work. Please try again.');
-        throw error;
-    }).then(answer => {
+    return request(used).then(answer => {
         if (answer.pin) {
             if (pin === used) pin = '';     // Otherwise another one was entered meanwhile
-            return (pin ? Promise.resolve() : askPin(used ? answer.Error : '')).then(() => change(action, data));
+            return (pin ? Promise.resolve() : askPin(used ? answer.Error : '')).then(() => withPin(request));
         }
         if (pin) keepPin();
+        return answer;
+    });
+}
+
+// Change something and say so if it did not work
+function changeWith(request) {
+    return withPin(used => request(used).catch(error => {
+        console.error(error);
+        toast('That did not work. Please try again.');
+        throw error;
+    })).then(answer => {
         if (answer.Error) {
             toast(answer.Error);
             throw new Error(answer.Error);
@@ -153,6 +155,29 @@ function change(action, data) {
         return answer;
     });
 }
+const post = (path, data) => changeWith(used => {
+    const request = fetch('/' + path, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-TinySonos-PIN': used},
+        body: JSON.stringify(data)
+    }).then(response => response.json());
+    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 15000));
+    return Promise.race([request, timeout]);
+});
+const change = (action, data) => post('playlists/' + action, data);     // Change a playlist
+
+// Returns a request for withPin() that sends a file. Only XMLHttpRequest tells how far it is.
+const fileRequest = (path, file, progress) => used => new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open('POST', '/' + path);
+    request.setRequestHeader('Content-Type', 'application/octet-stream');
+    request.setRequestHeader('X-TinySonos-PIN', used);
+    if (progress) request.upload.onprogress = event => progress(event.loaded, request);
+    request.onload = () => { try { resolve(JSON.parse(request.responseText)); } catch (e) { reject(e); } };
+    request.onerror = request.onabort = () => reject(new Error('The connection was interrupted'));
+    if (progress) progress(0, request);     // From now on it can be stopped
+    request.send(file);
+});
 
 function keepPin() {
     clearTimeout(keepPin.timer);
@@ -410,7 +435,7 @@ function stepVolume(step) {
 let libraryKey = '';
 function loadLibrary() {
     // One after the other: the album list makes the server look for new album data
-    return api('albumlist/').then(all => Promise.all([all, api('albums/recent'), loadPlaylists()])).then(([all, latest]) => {
+    return api('albumlist/').then(all => Promise.all([all, api('albums/recent'), loadPlaylists(), loadMusicStatus()])).then(([all, latest]) => {
         const key = JSON.stringify([all, latest.map(album => album.key)]);
         if (key === libraryKey) return;     // Nothing new, so do not disturb the list
         libraryKey = key;
@@ -450,6 +475,19 @@ function showLibraryStatus(status) {
     if (albums && !albums.length) showLibrary();
 }
 const loadLibraryStatus = () => api('library').then(showLibraryStatus).catch(quiet);
+
+let musicKey = '';
+function loadMusicStatus() {
+    return api('music/status').then(status => {
+        const key = JSON.stringify(status);
+        if (key === musicKey) return;
+        musicKey = key;
+        music = status;
+        $('pick-songs').accept = ['audio/*'].concat(music.types).join();
+        libraryMoved = Date.now();
+        showLibrary();
+    }).catch(quiet);
+}
 
 const albumTiles = list => list.map(album => `<button data-album="${esc(album.key)}"><div class="square">${cover(album.thumbfile)}</div><b>${esc(album.title)}</b><small>${esc(album.artist)}</small></button>`).join('');
 const playlistName = file => file.replace(/\.m3u8?$/i, '');
@@ -508,11 +546,18 @@ function showLibrary() {
     const create = editing.on && !wanted && albums !== null;
     if (lists.length || create) html += `<div class="bar lists"><h2>Playlists</h2>${create ? `<button class="chip" id="new-playlist">${icon('plus')}New playlist</button>` : ''}</div>`;
     if (lists.length) html += `<div class="tiles">${lists.map(list => `<button class="tile" data-playlist="${esc(list.file)}">${icon('list')}<span>${esc(playlistName(list.file))}</span></button>`).join('')}</div>`;
-    if (!wanted && recent.length && matching.length > recent.length) html += `<h2>Recently added</h2><div class="albums">${albumTiles(recent)}</div>`;
+    // The first title of the albums has the button for more
+    const heading = title => {
+        const add = music.uploads && !wanted && html.indexOf('add-music') < 0;
+        return add ? `<div class="bar lists"><h2>${title}</h2><button class="chip" id="add-music">${icon('plus')}Add music</button></div>` : `<h2>${title}</h2>`;
+    };
+    if (!wanted && recent.length && matching.length > recent.length) html += `${heading('Recently added')}<div class="albums">${albumTiles(recent)}</div>`;
     if (songs.list.length) html += foundSongs();        // The previous ones stay until the new ones are here
-    if (matching.length) html += `<h2>${wanted ? 'Albums' : 'All albums'}</h2><div class="albums" id="all-albums"></div>`;
+    if (matching.length) html += `${heading(wanted ? 'Albums' : 'All albums')}<div class="albums" id="all-albums"></div>`;
     if (songs.failed) html += '<p class="empty">The songs could not be searched. Trying again\u2026</p>';
-    if (!html) {
+    if (music.uploads && !wanted && albums && !albums.length && !library.scanning) {
+        html += '<div class="empty"><b>No music yet</b>Add songs or albums from this device, or put them in the music folder.</div><button class="chip" id="add-music">Add music</button>';
+    } else if (!html) {
         html = albums === null || songs.for !== wanted ? `<p class="empty">${wanted ? 'Searching' : 'Loading'}\u2026</p>`
             : wanted ? `<div class="empty"><b>Nothing found</b>No song, album, artist or playlist matches \u201c${esc(typed)}\u201d.</div>`
             : library.scanning ? '' : '<div class="empty"><b>No music yet</b>Put songs or albums in the music folder. They appear here by themselves.</div>';
@@ -558,12 +603,13 @@ const addButtons = (path, name, what, more) => `<div class="actions">
     <button data-add="${esc(path)}?when=next" data-name="${esc(name)}" data-done="Up next:">Play next</button>
     <button data-add="${esc(path)}" data-name="${esc(name)}">Add to queue</button>
     ${collectButton(what, name)}${more || ''}<button class="full" data-close>Close</button></div>`;
+const editButton = (kind, key, album) => music.editing ? `<button data-correct="${kind}" data-key="${esc(key)}" data-from="${esc(album)}">Edit</button>` : '';
 const collectButton = (what, name) => editing.on ? `<button data-collect="${esc(JSON.stringify(what))}" data-name="${esc(name)}">Add to playlist</button>` : '';
 
 // What to do with a song from the library
 function openSong(song) {
     openSheet(`<h2>${esc(song.name)}</h2><p><small>${esc(song.detail)}</small></p>
-        ${addButtons('addsong/' + encodeURIComponent(song.song), song.name, {song: song.song}, `<button data-album="${esc(song.from)}">Open album</button>`)}`);
+        ${addButtons('addsong/' + encodeURIComponent(song.song), song.name, {song: song.song}, `<button data-album="${esc(song.from)}">Open album</button>${editButton('song', song.song, song.from)}`)}`);
 }
 
 // What to do with a song that is in the queue
@@ -584,9 +630,211 @@ function openAlbum(key) {
     api('album/' + key).then(album => {
         const songs = Object.keys(album.tracks).sort((a, b) => a - b).map(number => album.tracks[number]);
         openSheet(`<div class="album-head"><div class="square">${cover(album.thumbfile)}</div><div><h2>${esc(album.title)}</h2><p><small>${esc(album.artist)} \u00b7 ${plural(songs.length, 'song')}</small></p></div></div>
-            ${addButtons(`albumadd/${key}`, album.title, {album: key})}
+            ${addButtons(`albumadd/${key}`, album.title, {album: key}, editButton('album', key, key))}
             ${songs.map(song => `<div class="row"><button class="open" data-song="${esc(song.key)}" data-name="${esc(song.song)}" data-detail="${esc([song.artist || album.artist, album.title].filter(Boolean).join(' \u00b7 '))}" data-from="${esc(key)}">${text(song.song, songLength(song))}</button><button class="round" data-add="addsong/${esc(song.key)}" data-name="${esc(song.song)}" data-stay aria-label="Add ${esc(song.song)}">${icon('plus')}</button></div>`).join('')}`);
     }).catch(() => toast('Could not open this album.'));
+}
+
+// ---------------------------------------------------------------------------
+// Corrections and deleting
+// ---------------------------------------------------------------------------
+
+let correcting = null;      // The album or song in the form: what (names it for the server), name, title, artist
+
+function openEdit(kind, key, albumKey) {
+    const here = sameSheet();
+    api('album/' + albumKey).then(album => {
+        if (!here()) return;
+        const all = Object.keys(album.tracks).map(number => album.tracks[number]);
+        const songs = kind === 'album' ? all : all.filter(song => song.key === key);
+        const title = kind === 'album' ? album.title : songs[0].song, artist = kind === 'album' ? album.artist : songs[0].artist;
+        // Only what was added in the page can be deleted, never files that were there before
+        const own = music.uploads && songs.every(song => song.path[0].indexOf(music.folder) === 0);
+        correcting = {what: {[kind]: key}, name: title, title: title, artist: artist};
+        const more = [kind === 'album' && ['choose-cover', 'Choose cover'], kind === 'album' && album.owncover && ['original-cover', 'Original cover'],
+            own && ['delete-music', 'Delete ' + kind]].filter(Boolean);
+        const field = (id, label, value) => `<label class="field">${label}<input class="name" id="${id}" maxlength="200" autocomplete="off" enterkeyhint="done" value="${esc(value)}"></label>`;
+        openSheet(`<form id="edit-form"><h2>Edit ${kind}</h2>${field('edit-title', 'Title', title)}${field('edit-artist', 'Artist', artist)}
+            <p class="note"><small>Your files stay as they are. Empty a field to use the name from the file again.</small></p>
+            <div class="actions">${more.map(([id, label], i) => `<button type="button" id="${id}"${!i && more.length % 2 ? ' class="full"' : ''}>${label}</button>`).join('')}
+            <button type="button" data-close>Cancel</button><button type="submit" class="main">Save</button></div></form>`);
+        $('edit-form').addEventListener('submit', event => {
+            event.preventDefault();
+            const data = {};
+            ['title', 'artist'].forEach(name => {
+                const typed = $('edit-' + name).value.trim();
+                if (typed !== correcting[name]) data[name] = typed;
+            });
+            if (!Object.keys(data).length) return closeSheet();
+            correct('edit', data, `Changed ${title}`);
+        });
+    }).catch(() => toast('Could not open this album.'));
+}
+function correct(action, data, done) {
+    const here = sameSheet();
+    busy(post('music/' + action, Object.assign({}, correcting.what, data)).then(answer => {
+        if (here()) closeSheet();
+        toast(done, answer.undo && (() => post('music/undo', {id: answer.undo}).then(() => toast('It is back')).catch(quiet)));
+    }));
+}
+
+// Photos are often far larger than a cover on the screen: send a smaller one if this browser can make it
+function smallCover(file) {
+    const size = 1000;
+    return new Promise(resolve => {
+        const image = new Image(), url = URL.createObjectURL(file);
+        const done = blob => { URL.revokeObjectURL(url); resolve(blob || file); };
+        image.onerror = () => done(null);
+        image.onload = () => {
+            try {
+                const scale = Math.min(1, size / Math.min(image.naturalWidth, image.naturalHeight));
+                if (scale === 1 && file.size < 1e6) return done(null);
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.round(image.naturalWidth * scale);
+                canvas.height = Math.round(image.naturalHeight * scale);
+                canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+                canvas.toBlob(done, 'image/jpeg', .88);
+            } catch (e) { done(null); }
+        };
+        image.src = url;
+    });
+}
+function chooseCover(file) {
+    const here = sameSheet(), key = correcting.what.album, name = correcting.name;
+    busy(smallCover(file).then(image => changeWith(fileRequest('music/cover?album=' + encodeURIComponent(key), image))).then(() => {
+        if (here()) closeSheet();
+        toast(`New cover for ${name}`);
+    }));
+}
+
+// ---------------------------------------------------------------------------
+// Adding music
+// ---------------------------------------------------------------------------
+
+// Files go to the server one after the other, also while the sheet is closed
+let uploading = null;       // Null, or what was sent since the last time that everything was done
+const isMusic = name => name[0] !== '.' && music.types.some(type => name.toLowerCase().slice(-type.length) === type);
+const isCover = name => /^(cover|folder|front|album|albumart)\.(jpe?g|png)$/i.test(name);     // As in src/library.py
+const megabytes = size => (size / 1e6).toFixed(size < 1e7 ? 1 : 0) + ' MB';
+
+// files: list of {file, folder, again}. Folder is where it was on the device, below what was chosen.
+function addMusic(files) {
+    const songs = files.filter(item => isMusic(item.file.name)), size = songs.reduce((sum, item) => sum + item.file.size, 0);
+    if (!songs.length) return toast('There are no songs that TinySonos can play');
+    // Asks for the PIN and looks for space before anything is sent
+    post('music/check', {size: size}).then(() => {
+        if (!uploading || !uploading.running) uploading = {running: false, waiting: [], covers: [], places: {}, size: 0, sent: 0, now: 0, name: '', count: 0, added: 0, same: 0, similar: [], failed: [], inRow: 0, stop: false};
+        uploading.waiting = uploading.waiting.concat(songs);
+        uploading.covers = uploading.covers.concat(files.filter(item => isCover(item.file.name)));
+        uploading.size += size;
+        uploading.count += songs.length;
+        if (!uploading.running) sendNext(uploading);
+        showUpload();
+    }).catch(quiet);
+}
+
+function sendNext(job) {
+    const item = job.waiting.shift();
+    job.running = !!item;
+    if (!item) return sendCovers(job);
+    job.name = item.file.name;
+    job.now = 0;
+    showProgress();
+    const path = `music/upload?name=${encodeURIComponent(item.file.name)}&folder=${encodeURIComponent(item.folder)}${item.again ? '&again=1' : ''}`;
+    const attempt = tries => withPin(fileRequest(path, item.file, (sent, request) => {
+        job.now = sent;
+        job.request = request;
+        if (pin) keepPin();
+        showProgress();
+    })).catch(error => {
+        // The WiFi or the server can be gone for a moment
+        if (job.stop || error.message === 'cancelled' || !tries) throw error;
+        return new Promise(done => setTimeout(done, 4000)).then(() => attempt(tries - 1));
+    });
+    attempt(5).then(answer => {
+        if (answer.Error) throw new Error(answer.Error);
+        job.inRow = 0;
+        if (answer.result === 'added') {
+            job.added++;
+            if (!job.places[item.folder]) job.places[item.folder] = answer.path;
+        } else if (answer.result === 'similar') job.similar.push(item);
+        else job.same++;
+    }).catch(error => {
+        if (error.message === 'cancelled') job.stop = true;
+        job.inRow++;
+        job.reason = job.stop ? 'Not sent' : error.message;
+        job.failed.push(Object.assign({}, item, {reason: job.reason}));
+    }).then(() => {
+        if (job.stop || job.inRow > 2) {        // The others would not work either
+            job.failed = job.failed.concat(job.waiting.map(other => Object.assign({}, other, {reason: job.stop ? 'Not sent' : job.reason})));
+            job.waiting = [];
+        }
+        job.sent += item.file.size;
+        job.now = 0;
+        showProgress();
+        sendNext(job);
+    });
+}
+
+// The covers that were in the folders, next to a song from there
+function sendCovers(job) {
+    const place = folder => job.places[folder] || job.places[Object.keys(job.places).filter(other => !folder || other.indexOf(folder + '/') === 0)[0]];
+    job.covers.splice(0).reduce((before, item) => before.then(() => {
+        const beside = item.folder && place(item.folder);
+        return beside && !job.stop && withPin(fileRequest('music/foldercover?beside=' + encodeURIComponent(beside), item.file));
+    }).catch(quiet), Promise.resolve()).then(() => {
+        if (job.running) return;        // More was added meanwhile
+        const open = $('upload-sheet') && !$('sheet').hidden;
+        if (open) showUpload(); else toast(uploadResult(job));
+        showProgress();
+    });
+}
+
+const uploadResult = job => [job.added && `${plural(job.added, 'song')} added`, job.same && `${job.same} already there`,
+    job.similar.length && `${job.similar.length} perhaps already there`, job.failed.length && `${job.failed.length} not added`].filter(Boolean).join(', ');
+
+function showProgress() {
+    const job = uploading, running = !!job && job.running;
+    $('upload-status').hidden = !running;
+    if (!running) return;
+    const sent = Math.min(job.size, job.sent + job.now), number = job.count - job.waiting.length;
+    $('upload-status').textContent = `Adding music: ${number} of ${job.count}`;
+    if (!$('upload-bar')) return;
+    $('upload-bar').style.width = 100 * sent / job.size + '%';
+    $('upload-text').textContent = `Song ${number} of ${job.count}, ${megabytes(sent)} of ${megabytes(job.size)}`;
+    $('upload-name').textContent = job.name;
+}
+
+function showUpload() {
+    const job = uploading, running = !!job && job.running;
+    const list = (items, detail) => items.slice(0, 50).map(item => `<div class="row">${text(item.file.name, detail(item))}</div>`).join('') +
+        (items.length > 50 ? `<p class="note"><small>And ${items.length - 50} more</small></p>` : '');
+    openSheet(`<div id="upload-sheet"><h2>${running ? 'Adding music' : 'Add music'}</h2>${running
+        ? `<p class="note" id="upload-text"></p><p><small id="upload-name"></small></p><div class="done-bar"><i id="upload-bar"></i></div>
+            <p class="note"><small>Keep this page open until it is done.</small></p>`
+        : job ? `<p class="note"><b>${uploadResult(job)}</b></p>` : '<p class="note"><small>Choose songs or a folder with albums from this device.</small></p>'}
+        ${!running && job && job.similar.length ? `<h2>Perhaps already there</h2><p class="note"><small>Your music has these songs with the same title, artist, album and length.</small></p>${list(job.similar, item => megabytes(item.file.size))}<button class="chip" id="add-similar">Add anyway</button>` : ''}
+        ${!running && job && job.failed.length ? `<h2>Not added</h2>${list(job.failed, item => item.reason)}<button class="chip" id="retry-upload">Try again</button>` : ''}
+        <div class="actions"><button${running || job && job.added ? '' : ' class="main"'} id="choose-songs">Choose songs</button>
+        ${'webkitdirectory' in $('pick-folder') ? '<button id="choose-folder">Choose folder</button>' : ''}
+        ${running ? '<button id="stop-upload">Stop</button>' : ''}<button${running ? '' : ' class="full"'} data-close>Close</button></div></div>`);
+    showProgress();
+}
+
+// Everything in a file or folder that was dropped on the page
+function readEntry(entry, folder) {
+    if (entry.isFile) return new Promise((resolve, reject) => entry.file(file => resolve([{file: file, folder: folder}]), reject));
+    const reader = entry.createReader(), inside = (folder ? folder + '/' : '') + entry.name;
+    const more = found => new Promise((resolve, reject) => reader.readEntries(resolve, reject))
+        .then(entries => entries.length ? more(found.concat(entries)) : found);     // It gives 100 at a time
+    return more([]).then(entries => Promise.all(entries.map(child => readEntry(child, inside)))).then(joined);
+}
+const joined = lists => lists.reduce((all, list) => all.concat(list), []);
+
+function picked(event) {
+    const files = Array.from(event.target.files).map(file => ({file: file, folder: (file.webkitRelativePath || '').split('/').slice(0, -1).join('/')}));
+    event.target.value = '';        // So that the same choice works again
+    if (files.length) addMusic(files);
 }
 
 // ---------------------------------------------------------------------------
@@ -709,7 +957,7 @@ function openMore() {
         <button data-send="rescan" data-say="Speakers checked">Look for speakers</button>
         <button data-send="loaddb" data-say="Looking for new music">Look for new music<small>${library.songs ? library.songs.toLocaleString() + ' songs in ' + library.albums.toLocaleString() + ' albums' : ''}</small></button>
         <a href="classic.html">Classic page</a>
-        </div>${editing.problem ? `<p><small>Playlists can not be changed here. ${esc(editing.problem)}</small></p>` : ''}<div class="actions"><button data-close>Close</button></div>`);
+        </div>${editing.problem ? `<p><small>Playlists can not be changed here. ${esc(editing.problem)}</small></p>` : ''}${music.uploads_problem ? `<p><small>Music can not be added here. ${esc(music.uploads_problem)}</small></p>` : ''}<div class="actions"><button data-close>Close</button></div>`);
 }
 
 // ---------------------------------------------------------------------------
@@ -856,6 +1104,16 @@ const buttons = {
         const name = playlistName(opened.file), here = sameSheet();
         busy(change('delete', {file: opened.file}).then(answer => { if (here()) closeSheet(); toast(`Deleted ${name}`, () => undoPlaylist(answer.undo)); }));
     },
+    'add-music': () => showUpload(),
+    'upload-status': () => showUpload(),
+    'choose-songs': () => $('pick-songs').click(),
+    'choose-folder': () => $('pick-folder').click(),
+    'choose-cover': () => $('pick-cover').click(),
+    'original-cover': () => correct('nocover', {}, `Original cover for ${correcting.name}`),
+    'delete-music': () => correct('delete', {}, `Deleted ${correcting.name}`),
+    'stop-upload': () => { uploading.stop = true; if (uploading.request) uploading.request.abort(); },
+    'add-similar': () => addMusic(uploading.similar.map(item => Object.assign({}, item, {again: true}))),
+    'retry-upload': () => addMusic(uploading.failed),
     'all-listed': () => { opened.all = true; showPlaylist(true); },
     'back-to-playlist': () => showPlaylist(true),
     'pin-ok': () => closePin(true),
@@ -890,6 +1148,7 @@ document.addEventListener('click', event => {
         busy(change('add', {file: data.into, add: what.add}).then(() => { if (here()) closeSheet(); toast(`Added ${what.name} to ${playlistName(data.into)}`); }));
     } else if (data.listed) openListed(Number(data.listed));
     else if (data.arrange) arrange(data.arrange, Number(data.index));
+    else if (data.correct) openEdit(data.correct, data.key, data.from);
     else if (data.room) switchRoom(rooms[data.room]);
     else if (data.move) regroup(send('setzone/' + rooms[data.move].ip), `Music moved to ${rooms[data.move].name}`);
     else if ('close' in data) closeSheet();
@@ -910,6 +1169,25 @@ document.addEventListener('keydown', event => {
         return;
     }
     if (event.key === 'Escape') { closeSheet(); $('wall').hidden = true; }
+});
+['pick-songs', 'pick-folder'].forEach(id => $(id).addEventListener('change', picked));
+$('pick-cover').addEventListener('change', event => {
+    const file = event.target.files[0];
+    event.target.value = '';
+    if (file) chooseCover(file);
+});
+document.addEventListener('dragover', event => { if (music.uploads) event.preventDefault(); });
+document.addEventListener('drop', event => {
+    if (!music.uploads) return;
+    event.preventDefault();
+    const items = Array.from(event.dataTransfer.items || []).map(item => item.webkitGetAsEntry && item.webkitGetAsEntry()).filter(Boolean);
+    const files = Array.from(event.dataTransfer.files).map(file => ({file: file, folder: ''}));
+    if (!items.length && !files.length) return;
+    (items.length ? Promise.all(items.map(entry => readEntry(entry, ''))).then(joined) : Promise.resolve(files))
+        .then(addMusic).catch(() => toast('Could not read these files.'));
+});
+window.addEventListener('beforeunload', event => {
+    if (uploading && uploading.running) { event.preventDefault(); event.returnValue = ''; }
 });
 $('volume').addEventListener('input', event => setVolume(Number(event.target.value)));
 $('rooms').addEventListener('input', event => {
@@ -992,7 +1270,10 @@ function refresh() {
 let version = '';
 function checkVersion() {
     api('stats').then(data => {
-        if (version && version !== data.tinysonos) location.reload();   // The server was updated
+        if (version && version !== data.tinysonos) {        // The server was updated
+            if (!uploading || !uploading.running) location.reload();
+            return;
+        }
         version = data.tinysonos;
     }).catch(quiet);
 }
