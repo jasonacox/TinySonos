@@ -39,8 +39,9 @@ def uploads(folder):  # noqa: F811
 
 
 def files(root):
-    """All files below a folder"""
-    return sorted(os.path.relpath(os.path.join(place, name), root) for place, _, names in os.walk(root) for name in names)
+    """All files below a folder, without the mark of the drive"""
+    return sorted(os.path.relpath(os.path.join(place, name), root) for place, _, names in os.walk(root)
+                  for name in names if name != Uploads.MARK)
 
 
 def tracks(library, title):
@@ -296,6 +297,41 @@ def test_folder_that_became_empty_takes_music(uploads):
     assert uploads.send('2.mp3')['result'] == 'added'
 
 
+def test_restart_after_everything_was_deleted(uploads):
+    """The library is saved a little later, so it can still have the song"""
+    path = uploads.send('1.mp3', title='A')['path']
+    uploads.library.update()
+    uploads.library._save_cache()
+    undo = uploads.delete([path])['undo']
+    library = uploads.library.make()
+    library.scan()
+    after = Uploads(library, lambda: None)
+    assert path in library.files and after.problem() == ''
+    os.rename(uploads.root, uploads.root + '-away')
+    os.makedirs(os.path.join(uploads.root, 'TinySonos'))
+    assert 'not available' in after.problem()
+    with open(os.path.join(uploads.root, 'TinySonos', Uploads.MARK), 'w') as f:
+        f.write('another drive')
+    assert 'not available' in after.problem()
+    shutil.rmtree(uploads.root)
+    os.rename(uploads.root + '-away', uploads.root)
+    assert after.undo(undo) == {}
+
+
+def test_mark_that_can_not_be_kept(uploads):
+    """Without a folder for data, the drive is known until the next start"""
+    uploads.library.cache_file = None
+    path = uploads.send('1.mp3')['path']
+    uploads.library.update()
+    uploads.delete([path])
+    assert uploads.problem() == ''
+    other = Uploads(uploads.library, lambda: None)
+    assert 'not available' in other.problem()
+    uploads.library.files = {}
+    other.add(io.BytesIO(mp3()), len(mp3()), '2.mp3', '', False)       # Takes over the mark that is there
+    assert other.problem() == '' and uploads.problem() == ''
+
+
 def test_without_its_drive_nothing_changes(uploads):
     """The place of a drive is an empty folder while the drive is away"""
     path = uploads.send('1.mp3', title='A')['path']
@@ -394,24 +430,30 @@ def test_clock_that_was_not_set(uploads, monkeypatch):
 
 def test_path_is_the_one_on_the_drive(uploads, monkeypatch):
     """Many drives take "Back in Black" for "Back In Black" and keep the first one"""
-    listdir = os.listdir
-    monkeypatch.setattr(os, 'listdir', lambda path: ['BACK In Black' if name == 'Back in Black' else name for name in listdir(path)])
-    assert uploads.send('1.mp3', into='Back in Black')['path'] == 'TinySonos/BACK In Black/1.mp3'
+    paths = [uploads.send(name, into=into, title=name)['path'] for name, into in (('1.mp3', 'Back In Black'), ('2.mp3', 'Back in Black'))]
+    assert files(uploads.root) == sorted(paths)
+    drive = {'': ['TinySonos'], 'TinySonos': ['Other', 'BACK In Black'], 'TinySonos/BACK In Black': ['1.mp3']}
+    monkeypatch.setattr(os, 'listdir', lambda path: drive[os.path.relpath(path, uploads.root).replace('.', '')])
+    assert uploads._on_disk('TinySonos/Back in Black/1.mp3') == 'TinySonos/BACK In Black/1.mp3'
 
 
 def test_new_song_has_no_corrections_of_another(uploads, edits):
-    uploads._on_new = edits.forget
+    uploads._taken = lambda path: path in edits.songs()
     path = uploads.send('track01.mp3', title='Old')['path']
     uploads.library.update()
     edits.change({path: {'title': 'Corrected', 'artist': 'Wrong'}})
     undo = uploads.delete([path])['undo']
     uploads.library.update()
     assert uploads.undo(undo) == {} and path in edits.songs()       # The same song keeps them
+    undo = uploads.delete([path])['undo']
+    assert uploads.send('track01.mp3', title='New')['path'] == path.replace('01', '01 (2)')
+    uploads.library.scan()
+
+    def names():
+        return sorted(track['song'] for album in uploads.library.published.db.values() for track in album['tracks'].values())
+    assert names() == ['New'] and uploads.undo(undo) == {}
     uploads.library.update()
-    uploads.delete([path])
-    assert uploads.send('track01.mp3', title='New')['path'] == path
-    uploads.library.update()
-    assert [track['song'] for album in uploads.library.published.db.values() for track in album['tracks'].values()] == ['New']
+    assert names() == ['Corrected', 'New']
 
 
 def test_limits_of_files(uploads, monkeypatch):
@@ -652,6 +694,33 @@ def test_error_of_one_file_says_so(server, web, monkeypatch):  # noqa: F811
     assert web('/music/upload?name=x.html', body=b'x').json()['file'] is True
     monkeypatch.setattr(server, 'UPLOADS', False)
     assert 'file' not in web('/music/upload?name=x.mp3', body=mp3()).json()
+
+
+def test_new_song_after_a_corrected_one_was_deleted(web):
+    first = web('/music/upload?name=1.mp3', body=mp3(title='Old', album='O')).json()['path']
+    wait_for(lambda: web.album('O'))
+    web('/music/edit', {'album': web.album('O'), 'title': 'Corrected'})
+    wait_for(lambda: web.album('Corrected'))
+    web('/music/delete', {'album': web.album('Corrected')})
+    assert web('/music/upload?name=1.mp3', body=mp3(title='New', album='O')).json()['path'] == first.replace('1.mp3', '1 (2).mp3')
+    wait_for(lambda: web.album('O') and not web.album('Corrected'))
+
+
+def test_album_artist_right_after_a_song(server, web, monkeypatch):  # noqa: F811
+    """The corrections count, also if the library does not have them yet"""
+    for n in (1, 2):
+        web(f'/music/upload?name={n}.mp3&folder=K', body=mp3(title=str(n), artist='R', album='K', track=n))
+    wait_for(lambda: web.album('K') and len(web.get('/album/' + web.album('K'))['tracks']) == 2)
+    key = web.album('K')
+    songs = [track['key'] for track in web.get('/album/' + key)['tracks'].values()]
+    update = server.music_folder.update
+    monkeypatch.setattr(server.music_folder, 'update', lambda: None)
+    web('/music/edit', {'song': songs[0], 'artist': 'Guest'})
+    for name in ('Band', 'Group', '', 'Band'):
+        assert web('/music/edit', {'album': key, 'artist': name}).status_code == 200
+        corrected = {path[-5:]: edit.get('artist') for path, edit in server.edits.songs().items()}
+        assert corrected == {'1.mp3': 'Guest', **({'2.mp3': name} if name else {})}
+    monkeypatch.setattr(server.music_folder, 'update', update)
 
 
 def test_too_large_upload_is_refused_at_once(web):

@@ -442,7 +442,7 @@ def check_uploads():
     if not os.access(folder, os.W_OK):
         raise ChangeError("TinySonos can not write to the music folder. With Docker, mount it without :ro.")
 
-uploads = Uploads(music_folder, check_uploads, lambda path: edits.forget(path))
+uploads = Uploads(music_folder, check_uploads, lambda path: path in edits.songs())
 
 def music_status():
     """ What the page can do with the music, and why not """
@@ -487,15 +487,23 @@ def edit_music(data):
                 raise ChangeError("This name is too long")
     tracks = tracks_of(data)
     if 'song' in data:
-        changes = {file_of(track): names for track in tracks}
-    else:
-        album, changes = album_of(data), {}
+        edits.change({file_of(track): names for track in tracks})
+        return {}
+    album = album_of(data)
+
+    def changes(corrected):
+        # The library gets corrections a little later, so look at them and at the files
+        result = {}
         for track in tracks:
-            change = {new: names[old] for old, new in (('title', 'album'), ('artist', 'albumartist')) if old in names}
+            path = file_of(track)
+            now, (_, song) = corrected.get(path, {}), music_folder.files.get(path, (None, None))
+            artist = now.get('artist') or song and song.artist or track['artist']
+            album_artist = now.get('albumartist') or song and song.albumartist or album['artist']
+            result[path] = {new: names[old] for old, new in (('title', 'album'), ('artist', 'albumartist')) if old in names}
             # An album has the same artist on every song, unless it is a compilation
-            if 'artist' in names and track['artist'] == album['artist']:
-                change['artist'] = names['artist']
-            changes[file_of(track)] = change
+            if 'artist' in names and artist == album_artist:
+                result[path]['artist'] = names['artist']
+        return result
     edits.change(changes)
     return {}
 

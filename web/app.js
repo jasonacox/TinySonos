@@ -772,7 +772,8 @@ function sendNext(job) {
         job.failed.push(Object.assign({}, item, {reason: job.reason}));
     }).then(() => {
         if (job.stop || job.inRow > 2) {        // The others would not work either
-            job.failed = job.failed.concat(job.waiting.map(other => Object.assign({}, other, {reason: job.stop ? 'Not sent' : job.reason})));
+            // First, so that the next try starts with them
+            job.failed = job.waiting.map(other => Object.assign({}, other, {reason: job.stop ? 'Not sent' : job.reason})).concat(job.failed);
             job.waiting = [];
         }
         job.sent += item.file.size;

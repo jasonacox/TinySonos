@@ -37,25 +37,26 @@ class Uploads:
     """
 
     TRASH = '.deleted'
+    MARK, MARK_COPY = '.tinysonos', 'music-folder.id'
     PART = '.upload-'
     KEEP = 30 * 86400       # Seconds until deleted songs are gone for good
     PART_AGE = 86400        # Seconds until an unfinished upload is left over from a crash
     CLOCK_IS_SET = 1.76e9   # Small computers start in the past. Times before this one (2025) say nothing.
 
-    def __init__(self, library: MusicFolder, check: Callable[[], None], on_new: Callable[[str], None] = lambda path: None):
+    def __init__(self, library: MusicFolder, check: Callable[[], None], taken: Callable[[str], bool] = lambda path: False):
         """
         Args:
             library: The music folder
             check: Raises ChangeError if nothing can be written to it now
-            on_new: Called with the path of every new song
+            taken: True if no other song may be at this path, because a deleted one can come back
         """
         self._library = library
         self._may_write = check
-        self._on_new = on_new
+        self._taken = taken
         self._base = os.path.join(library.root, UPLOADS)
         self._lock = threading.Lock()
         self._placed: Dict[str, Song] = {}      # Added here, perhaps not in the library yet
-        self._deleted: Dict[str, int] = {}      # Deletion by path, perhaps still in the library
+        self._mark: Optional[str] = None        # What is in the file MARK of our drive
 
     def problem(self) -> str:
         """Why no music can be added, or an empty text"""
@@ -72,14 +73,42 @@ class Uploads:
         the library would take it for everything that there is.
         """
         self._may_write()
+        mark = self._read(self._mark_files()[0])
+        if mark and mark == self._known_mark():
+            return
         known = [*self._library.files, *self._placed]
-        if known and not any(self._is_there(path) for path in known):
+        if known and not any(os.path.exists(os.path.join(self._library.root, path)) for path in known):
             raise ChangeError('The music folder is not available.')
 
-    def _is_there(self, path: str) -> bool:
-        number = self._deleted.get(path)
-        return os.path.exists(os.path.join(self._library.root, path)) or (
-            number is not None and os.path.exists(os.path.join(self._trash(number), path)))
+    def _mark_files(self) -> List[str]:
+        """The same random text is on the drive and in our data, so that the drive is known also without music"""
+        data = self._library.cache_file     # None if nothing is kept
+        return [os.path.join(self._base, self.MARK)] + ([os.path.join(os.path.dirname(data), self.MARK_COPY)] if data else [])
+
+    def _known_mark(self) -> Optional[str]:
+        return self._mark or next(map(self._read, self._mark_files()[1:]), None)
+
+    def _sign(self):
+        """Mark the drive. Only called after _check()."""
+        there = self._read(self._mark_files()[0])
+        if there and there == self._known_mark():
+            return
+        mark = there or secrets.token_hex(16)
+        try:
+            for path in self._mark_files():
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write(mark)
+            self._mark = mark
+        except OSError as e:
+            log.warning(f"The music folder has no mark: {e}")      # It is known by its music then
+
+    @staticmethod
+    def _read(path: str) -> Optional[str]:
+        try:
+            with open(path, encoding='utf-8') as f:
+                return f.read(100) or None
+        except (OSError, ValueError):
+            return None
 
     def check(self, size: int) -> Dict:
         """Tell before an upload whether it can work"""
@@ -111,6 +140,7 @@ class Uploads:
         part = os.path.join(self._base, self.PART + secrets.token_hex(8) + extension)
         try:
             os.makedirs(self._base, exist_ok=True)
+            self._sign()
             self._receive(stream, length, part)
             song = read_song(part, name)
             with self._lock:
@@ -119,13 +149,11 @@ class Uploads:
                     return {'result': found}
                 path = self._place(part, self._folder_for(folder, song), file_name(stem) or 'Song', extension)
                 self._placed[path] = song
-                self._deleted.pop(path, None)
         except OSError as e:
             self._failed(e)
         finally:
             self._remove(part)
         log.info(f"Added {path!r}")
-        self._on_new(path)
         self._library.changed([path])
         return {'result': 'added', 'path': path}
 
@@ -183,9 +211,6 @@ class Uploads:
                     self._failed(e)
                 partly = True       # Then undo is the way back
                 log.error(f"Not everything was deleted: {e}")
-            for path in moved:
-                self._deleted[path] = number
-                self._placed.pop(path, None)
         self._library.changed(set(paths) | set(moved))
         if not moved:
             raise ChangeError('This music is no longer there')
@@ -285,7 +310,7 @@ class Uploads:
         number = 1
         while True:
             path = os.path.join(folder, (f'{stem} ({number})' if number > 1 else stem) + extension)
-            if self._move(part, os.path.join(self._library.root, path)):
+            if not self._taken(path) and self._move(part, os.path.join(self._library.root, path)):
                 return self._on_disk(path)
             number += 1
 

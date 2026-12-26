@@ -10,7 +10,7 @@ import logging
 import os
 import re
 import threading
-from typing import Callable, Dict, Iterable, Optional
+from typing import Callable, Dict, Iterable, Optional, Union
 
 from src.changes import ChangeError
 from src.library import IMAGE_TYPES, MAX_COVER
@@ -64,19 +64,14 @@ class Edits:
         return {path: {**edit, 'cover': os.path.join(covers, edit['cover'])} if edit.get('cover') else edit
                 for path, edit in songs.items()}
 
-    def change(self, changes: Dict[str, Dict]):
-        """Correct songs: fields by path. An empty text brings back what the file says."""
+    def change(self, changes: Union[Dict[str, Dict], Callable[[Dict[str, Dict]], Dict[str, Dict]]]):
+        """
+        Correct songs: fields by path. An empty text brings back what the file says.
+        Can be a function that gets the corrections until now and returns the changes.
+        """
         with self._lock:
-            self._change(changes)
+            self._change(changes(self._load()) if callable(changes) else changes)
         self._on_change()
-
-    def forget(self, path: str):
-        """Another song is at this path now, so what was corrected there is not meant for it"""
-        if path in self.songs():
-            try:
-                self.change({path: dict.fromkeys(FIELDS, '')})
-            except ChangeError as e:
-                log.error(f"{path!r} still has the corrections of another song: {e}")
 
     def set_cover(self, paths: Iterable[str], data: bytes):
         """Use this image as the cover of these songs"""

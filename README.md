@@ -134,6 +134,7 @@ python3 server.py
 | Every song of a playlist is skipped | The paths do not match. Check `DROPPREFIX`. |
 | **New playlist** or **Edit** is missing | The menu at the top says why. With Docker, add `-v tinysonos:/data`. |
 | **Add music** is missing | Set `UPLOADS=True`. If it is set, the menu at the top says why. |
+| The music folder is not available, but you only emptied it | TinySonos keeps its library in case a drive is away. Copy a song into the folder and choose **Look for new music**. |
 | TinySonos can not write to the music folder | Remove `:ro` after `/media`, and check that the user of `--user` may write there. |
 | An album or song is missing | Open the menu and choose **Look for new music**. The log names files that could not be read. |
 | A song is always skipped | Sonos cannot play that file. Check it with [`tools/check_metadata.py`](tools/README.md). |

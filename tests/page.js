@@ -279,6 +279,16 @@ const tests = {
         await page.drop(['b1.mp3', 'b2.mp3', 'b3.mp3', 'b4.mp3', 'ok.mp3'].map(name => file(name, 1)));
         assert.ok(page.sheet().includes('1 song added, 4 not added'));
     },
+    async 'the next try starts with what was not sent yet'() {
+        const page = open(server({uploads: true, upload: name => name[0] === 'b' ? null : {result: 'added', path: 'p'}}));
+        await wait(20);
+        await page.drop(['b1.mp3', 'b2.mp3', 'b3.mp3', 'ok.mp3'].map(name => file(name, 1)));
+        await wait(900);
+        assert.ok(page.sheet().includes('4 not added') && !page.sent.some(sent => sent.url.includes('ok.mp3')));
+        await page.tap('retry-upload');
+        await wait(20);
+        assert.strictEqual(page.sent.filter(sent => sent.url.includes('ok.mp3')).length, 1);
+    },
     async 'a lost connection is tried again, and Stop ends the wait'() {
         let lost = 1;
         const page = open(server({uploads: true, upload: () => lost-- > 0 ? null : {result: 'added', path: 'p'}}));
