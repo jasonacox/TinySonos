@@ -265,6 +265,7 @@ class MusicFolder:
         self.images: Dict[str, str] = {}
         self.covers: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
         self.published = None
+        self.loaded = False     # True as soon as files has what was remembered
         self._images_changed = False
         self.counts = {'songs': 0, 'albums': 0}
         self.scanning, self.done, self.total, self.error = False, 0, 0, ''
@@ -491,6 +492,12 @@ class MusicFolder:
         self.on_status(self.status())
 
     def _load_cache(self):
+        try:
+            self._read_cache()
+        finally:
+            self.loaded = True
+
+    def _read_cache(self):
         datapath = self.find_datapath()
         if not datapath:
             return
@@ -501,6 +508,7 @@ class MusicFolder:
             if data['version'] == self.CACHE_VERSION and data['root'] == self.root:
                 self.files = {path: (tuple(state), Song(*song)) for path, (state, song) in data['files'].items()}
                 self.images = data['images']
+                self.loaded = True
                 self._publish(self.files)   # There is music right away, changes follow
         except FileNotFoundError:
             pass

@@ -18,7 +18,7 @@ import requests
 from src.changes import ChangeError, FileError, file_name
 from src.edits import Edits
 from src.pin import Pin
-from src.library import MAX_COVER
+from src.library import MAX_COVER, MusicFolder
 from src.uploads import MAX_SONG, RESERVE, Uploads
 from tests.test_library import JPEG, PNG, albums, folder, mp3  # noqa: F401  (fixtures)
 from tests.test_server import media, serve, server, wait_for  # noqa: F401  (fixtures)
@@ -318,6 +318,47 @@ def test_restart_after_everything_was_deleted(uploads):
     assert after.undo(undo) == {}
 
 
+def test_nothing_is_added_before_the_library_is_loaded(uploads, monkeypatch):
+    """Its drive can be away, and only the library tells"""
+    uploads.send('1.mp3')
+    uploads.library.update()
+    uploads.library._save_cache()
+    os.rename(uploads.root, uploads.root + '-away')
+    os.mkdir(uploads.root)
+    monkeypatch.setattr(MusicFolder, '_load_cache', lambda self: None)
+    library = uploads.library.make()
+    after = Uploads(library, lambda: None)
+    with pytest.raises(ChangeError, match='still starting'):
+        after.add(io.BytesIO(mp3()), len(mp3()), '2.mp3', '', False)
+    monkeypatch.undo()
+    library.on_library = lambda new: library.libraries.append(after.problem())      # The page asks as soon as it hears of it
+    library._load_cache()
+    assert library.libraries == ['The music folder is not available.'] and os.listdir(uploads.root) == []
+
+
+def test_two_first_uploads_agree_on_the_mark(uploads, monkeypatch):
+    read, both = uploads._read, threading.Barrier(2)
+
+    def slow(path):
+        result = read(path)
+        try:
+            both.wait(.2)       # Without a lock, both see that there is no mark
+        except threading.BrokenBarrierError:
+            pass
+        return result
+    monkeypatch.setattr(uploads, '_check', lambda: None)
+    monkeypatch.setattr(uploads, '_read', slow)
+    signs = []
+    token = uploads.__class__._sign.__globals__['secrets'].token_hex
+    monkeypatch.setattr('src.uploads.secrets.token_hex', lambda size: signs.append(size) or token(size))
+    threads = [threading.Thread(target=uploads.send, args=(f'{n}.mp3',), kwargs={'title': str(n)}) for n in (1, 2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert signs.count(16) == 1 and len(files(uploads.root)) == 2
+
+
 def test_mark_that_can_not_be_kept(uploads):
     """Without a folder for data, the drive is known until the next start"""
     uploads.library.cache_file = None
@@ -438,7 +479,7 @@ def test_path_is_the_one_on_the_drive(uploads, monkeypatch):
 
 
 def test_new_song_has_no_corrections_of_another(uploads, edits):
-    uploads._taken = lambda path: path in edits.songs()
+    uploads._taken = edits.has
     path = uploads.send('track01.mp3', title='Old')['path']
     uploads.library.update()
     edits.change({path: {'title': 'Corrected', 'artist': 'Wrong'}})
@@ -454,6 +495,7 @@ def test_new_song_has_no_corrections_of_another(uploads, edits):
     assert names() == ['New'] and uploads.undo(undo) == {}
     uploads.library.update()
     assert names() == ['Corrected', 'New']
+    assert edits.has(path.upper()) and not edits.has('x' + path)
 
 
 def test_limits_of_files(uploads, monkeypatch):

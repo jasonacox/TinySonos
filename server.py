@@ -442,7 +442,7 @@ def check_uploads():
     if not os.access(folder, os.W_OK):
         raise ChangeError("TinySonos can not write to the music folder. With Docker, mount it without :ro.")
 
-uploads = Uploads(music_folder, check_uploads, lambda path: path in edits.songs())
+uploads = Uploads(music_folder, check_uploads, lambda path: edits.has(path))
 
 def music_status():
     """ What the page can do with the music, and why not """

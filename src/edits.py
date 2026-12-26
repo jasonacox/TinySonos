@@ -73,6 +73,10 @@ class Edits:
             self._change(changes(self._load()) if callable(changes) else changes)
         self._on_change()
 
+    def has(self, path: str) -> bool:
+        """True if there are corrections for this path, also in another spelling: many drives take it for the same"""
+        return path.casefold() in map(str.casefold, self.songs())
+
     def set_cover(self, paths: Iterable[str], data: bytes):
         """Use this image as the cover of these songs"""
         name = hashlib.sha256(data).hexdigest()[:24] + cover_type(data)

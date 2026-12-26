@@ -73,6 +73,8 @@ class Uploads:
         the library would take it for everything that there is.
         """
         self._may_write()
+        if not self._library.loaded:
+            raise ChangeError('TinySonos is still starting. Try again in a moment.')
         mark = self._read(self._mark_files()[0])
         if mark and mark == self._known_mark():
             return
@@ -140,7 +142,8 @@ class Uploads:
         part = os.path.join(self._base, self.PART + secrets.token_hex(8) + extension)
         try:
             os.makedirs(self._base, exist_ok=True)
-            self._sign()
+            with self._lock:
+                self._sign()
             self._receive(stream, length, part)
             song = read_song(part, name)
             with self._lock:
