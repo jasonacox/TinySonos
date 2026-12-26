@@ -407,7 +407,7 @@ def web(server, media, tmp_path_factory, monkeypatch):  # noqa: F811
     monkeypatch.setattr(server, 'DATAPATH', str(data))
     monkeypatch.setattr(server, 'LIBRARY', 'folder')
     monkeypatch.setattr(server, 'UPLOADS', True)
-    monkeypatch.setattr(server, 'db', {})
+    server.set_library({}, {}, {}, {}, {}, {})
     monkeypatch.setattr(server.music_folder, 'PAUSE', 0)
     server.load_db()
     httpd, base = serve(server, server.apihandler)
@@ -489,6 +489,13 @@ def test_refused_files(web, path, headers, status):
     ('/music/delete', {}), ('/music/delete', {'song': None}), ('/music/undo', {}), ('/music/nocover', {'album': [1]})])
 def test_refused_changes(web, path, data):
     assert web(path, data).status_code == 409
+
+
+@pytest.mark.parametrize('path', ['/albumlist/', '/albums/recent', '/albums/all'])
+def test_album_that_is_just_replaced(server, web, monkeypatch, path):  # noqa: F811
+    """A request can see the keys of the previous library with the albums of the next one"""
+    monkeypatch.setattr(server, 'db', {})
+    assert web.get(path) == []
 
 
 def test_get_changes_nothing(web):

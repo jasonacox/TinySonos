@@ -301,6 +301,17 @@ def set_library(new_db, added, albums, artists, songs, songkey):
     controller.db_songkey = db_songkey
     log.info("DB Loaded: %d albums, %d songs, %d artists" % (len(db_albums), len(db_songs), len(db_artists)))
 
+def current_albums(keys):
+    """
+    Yields (name, key, album) for lists of album keys by name. The library can
+    be replaced at any time, so an album of the previous one can be gone.
+    """
+    known = db
+    for name in keys:
+        for key in keys[name]:
+            if str(key) in known:
+                yield name, key, known[str(key)]
+
 def library_from_folder(library):
     """ The music folder has a new library """
     with db_lock:  # An export can appear at this moment
@@ -1162,18 +1173,12 @@ class apihandler(BaseHTTPRequestHandler):
             load_db()  # Pages stay open for days: notice new album data
             album_sel = self.path.split('/albumlist/')[1]
             albums = []
-            for item in db_albums:
+            for item, key, album in current_albums(db_albums):
                 if album_sel != '' and (item[:len(album_sel)].lower() != album_sel.lower()):
                     continue
-                for key in db_albums[item]:
-                    a = dict()
-                    a["key"] = key
-                    a["title"] = db[str(key)]["title"]
-                    a["thumbfile"] = db[str(key)]["thumbfile"]
-                    a["artist"] = db[str(key)]["artist"]
-                    a["added"] = db[str(key)]["added"]
-                    a["tracks"] = len(db[str(key)]["tracks"])
-                    albums.append(a)
+                a = {"key": key, **{field: album[field] for field in ("title", "thumbfile", "artist", "added")}}
+                a["tracks"] = len(album["tracks"])
+                albums.append(a)
             message = json.dumps(albums)
         elif self.path.startswith('/search/'):
             # Find songs by title and artist
@@ -1190,12 +1195,11 @@ class apihandler(BaseHTTPRequestHandler):
             # show last 50 recently added albums
             albums = []
             count = 0
-            for a in db_added:
+            for _, album_id, album in current_albums({when: [key] for when, key in db_added.items()}):
                 count += 1
                 if count > 50:
                     break
-                album_id = db_added[a]
-                album = dict(db[str(album_id)])
+                album = dict(album)
                 album["key"] = album_id
                 album["songs"] = len(album["tracks"])
                 albums.append(album)
@@ -1203,13 +1207,8 @@ class apihandler(BaseHTTPRequestHandler):
         elif self.path == '/albums/all':
             # show all albums
             albums = []
-            count = 0
-            for a in db_albums:
-                for album_id in db_albums[a]:
-                    album = dict(db[str(album_id)])
-                    album["key"] = album_id
-                    album["songs"] = len(album["tracks"])
-                    albums.append(album)
+            for _, album_id, album in current_albums(db_albums):
+                albums.append({**album, "key": album_id, "songs": len(album["tracks"])})
             message = json.dumps(albums)
         elif self.path.startswith("/albumadd/"):
             album_id = self.path.split('/albumadd/')[1]
