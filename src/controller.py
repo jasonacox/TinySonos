@@ -9,6 +9,7 @@ import threading
 import logging
 import queue as queue_module
 import os
+import re
 import time
 import requests
 from collections import deque
@@ -1101,12 +1102,16 @@ class PlaybackController:
     # HELPER METHODS
     # ========================================================================
     
-    def has_cover(self, album_key) -> bool:
-        """True if there is a cover for this album on the media server."""
+    def cover_url(self, album_key) -> Optional[str]:
+        """Address of the cover of this album on the media server, or None."""
         album = self.db.get(str(album_key)) or {}
+        path = str(album.get('thumbfile') or '')
         # The library of the music folder says so itself; an export has image files
-        return (str(album.get('thumbfile') or '').startswith('/album-art/')
-                or os.path.isfile(f"{self.mediapath}/album-art/{album_key}.png"))
+        if not re.fullmatch(r'/album-art/\d+\.png', path):
+            path = f"/album-art/{album_key}.png"
+            if not album_key or not os.path.isfile(self.mediapath + path):
+                return None
+        return f"http://{self.mediahost}:{self.mediaport}{path}"
 
     def get_album_songs(self, album_id: str) -> List[Dict]:
         """
@@ -1135,10 +1140,7 @@ class PlaybackController:
             }
             
             # Add album art if available
-            if akey and self.has_cover(akey):
-                song['album_art'] = f"http://{self.mediahost}:{self.mediaport}/album-art/{akey}.png"
-            else:
-                song['album_art'] = None
+            song['album_art'] = self.cover_url(akey)
             
             # Add duration if available
             if 'length' in item:
@@ -1186,10 +1188,7 @@ class PlaybackController:
         }
         
         akey = song['akey']
-        if akey and self.has_cover(akey):
-            song['album_art'] = f"http://{self.mediahost}:{self.mediaport}/album-art/{akey}.png"
-        else:
-            song['album_art'] = None
+        song['album_art'] = self.cover_url(akey)
         
         return song
     

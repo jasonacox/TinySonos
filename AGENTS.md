@@ -89,6 +89,9 @@ TinySonos/
 │   ├── search.py       # Song search
 │   ├── library.py      # Reads the music folder
 │   ├── playlists.py    # Reads M3U files, keeps the playlists made in the page
+│   ├── uploads.py      # Adds, deletes and restores music
+│   ├── edits.py        # Corrected names and covers, kept apart from the files
+│   ├── changes.py      # Errors and file names that all changes share
 │   ├── pin.py          # Optional PIN for changes
 │   ├── adapter.py      # Backward compatibility bridge
 │   └── commands.py     # Command system
@@ -129,6 +132,11 @@ TinySonos/
 - Changes only the playlists in its own folder, and writes complete files
 - Changes are `POST` requests with JSON, checked by `pin.py`; reading and playing stay `GET` and open
 - **NEVER** changes files of other programs
+
+**uploads.py and edits.py:**
+- Uploads write only into the folder `TinySonos` of the music folder, never replace a file, and keep deleted ones for a while
+- Corrections go into `DATAPATH`; **NEVER** change a music file for them
+- Tell `library.py` with `changed()` which files are new or gone
 
 **adapter.py:**
 - API translation
