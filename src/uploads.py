@@ -24,7 +24,7 @@ from src.library import COVER_NAME, DISC_FOLDER, MAX_COVER, MUSIC, NOT_MUSIC, UP
 log = logging.getLogger(__name__)
 
 MAX_SONG = 2_000_000_000        # Bytes, enough for a long concert in one file
-RESERVE = 500_000_000           # Bytes that stay free on the disk
+RESERVE = 500_000_000           # Bytes that stay free on the disk, unless set otherwise
 OTHER = 'Other Songs'           # Folder of single songs without an album
 
 
@@ -43,19 +43,22 @@ class Uploads:
     PART_AGE = 86400        # Seconds until an unfinished upload is left over from a crash
     CLOCK_IS_SET = 1.76e9   # Small computers start in the past. Times before this one (2025) say nothing.
 
-    def __init__(self, library: MusicFolder, check: Callable[[], None], taken: Callable[[str], bool] = lambda path: False):
+    def __init__(self, library: MusicFolder, check: Callable[[], None], taken: Callable[[str], bool] = lambda path: False,
+                 reserve: int = RESERVE):
         """
         Args:
             library: The music folder
             check: Raises ChangeError if nothing can be written to it now
             taken: True if no other song may be at this path, because a deleted one can come back
+            reserve: Bytes that stay free on the disk
         """
         self._library = library
         self._may_write = check
         self._taken = taken
+        self._reserve = reserve
         self._base = os.path.join(library.root, UPLOADS)
         self._lock = threading.Lock()
-        self._placed: Dict[str, Song] = {}      # Added here, perhaps not in the library yet
+        self._placed: Dict[str, Song] = {}      # Added here and not in the library yet. Replaced, never changed.
         self._mark: Optional[str] = None        # What is in the file MARK of our drive
 
     def problem(self) -> str:
@@ -147,11 +150,12 @@ class Uploads:
             self._receive(stream, length, part)
             song = read_song(part, name)
             with self._lock:
+                self._placed = {path: other for path, other in self._placed.items() if path not in self._library.files}
                 found = self._find(part, length, song, again)
                 if found:
                     return {'result': found}
                 path = self._place(part, self._folder_for(folder, song), file_name(stem) or 'Song', extension)
-                self._placed[path] = song
+                self._placed = {**self._placed, path: song}
         except OSError as e:
             self._failed(e)
         finally:
@@ -163,7 +167,7 @@ class Uploads:
     def add_cover(self, stream: BinaryIO, length: int, beside: str) -> Dict:
         """Receive the cover image that was in the same folder as a song that was just added"""
         self._check()
-        if beside not in self._placed:
+        if not beside.startswith(UPLOADS + os.sep) or not (beside in self._placed or beside in self._library.files):
             raise ChangeError('This song was not added here')
         if length > MAX_COVER:
             raise ChangeError('This image is too large')
@@ -214,6 +218,7 @@ class Uploads:
                     self._failed(e)
                 partly = True       # Then undo is the way back
                 log.error(f"Not everything was deleted: {e}")
+            self._placed = {path: song for path, song in self._placed.items() if path not in moved}
         self._library.changed(set(paths) | set(moved))
         if not moved:
             raise ChangeError('This music is no longer there')
@@ -247,8 +252,9 @@ class Uploads:
             free = shutil.disk_usage(self._library.root).free
         except OSError as e:
             self._failed(e)
-        if free - size < RESERVE:
-            raise ChangeError(f'There is not enough space on the disk: {RESERVE // 1_000_000} MB must stay free')
+        if free - size < self._reserve:
+            raise ChangeError('There is not enough space on the disk' + (
+                f': {self._reserve // 1_000_000} MB must stay free' if self._reserve else ''))
 
     @staticmethod
     def _receive(stream: BinaryIO, length: int, path: str):
@@ -269,7 +275,7 @@ class Uploads:
         """Look for the same music in the library and among what was just added"""
         root, similar = self._library.root, False
         known = self._library.files
-        placed = {path: ((0, 0, size), other) for path, other in self._placed.items() if path not in known}
+        placed = {path: ((0, 0, size), other) for path, other in self._placed.items()}
         for path, (state, other) in [*known.items(), *placed.items()]:
             full = os.path.join(root, path)
             try:

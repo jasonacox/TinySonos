@@ -10,7 +10,7 @@ import logging
 import os
 import re
 import threading
-from typing import Callable, Dict, Iterable, Optional, Union
+from typing import Callable, Dict, Iterable, Optional, Set, Union
 
 from src.changes import ChangeError
 from src.library import IMAGE_TYPES, MAX_COVER
@@ -44,6 +44,7 @@ class Edits:
         self._on_change = on_change
         self._lock = threading.Lock()
         self._songs: Optional[Dict[str, Dict]] = None       # None until loaded. Replaced, never changed.
+        self._folded: Set[str] = set()      # Their paths without upper case
 
     def problem(self) -> str:
         """Why nothing can be corrected, or an empty text"""
@@ -75,7 +76,12 @@ class Edits:
 
     def has(self, path: str) -> bool:
         """True if there are corrections for this path, also in another spelling: many drives take it for the same"""
-        return path.casefold() in map(str.casefold, self.songs())
+        try:
+            with self._lock:
+                self._load()
+                return path.casefold() in self._folded
+        except ChangeError:
+            return False
 
     def set_cover(self, paths: Iterable[str], data: bytes):
         """Use this image as the cover of these songs"""
@@ -99,16 +105,19 @@ class Edits:
             try:
                 with open(os.path.join(folder, self.FILE_NAME), encoding='utf-8') as f:
                     songs = json.load(f)['songs']
-                self._songs = {path: {field: edit[field] for field in FIELDS if isinstance(edit.get(field), str)}
-                               for path, edit in songs.items()}
+                self._keep({path: {field: edit[field] for field in FIELDS if isinstance(edit.get(field), str)}
+                            for path, edit in songs.items()})
                 self._remove_unused(os.path.join(folder, self.COVER_FOLDER))
             except FileNotFoundError:
-                self._songs = {}
+                self._keep({})
             except Exception as e:
                 # Writing now would lose what is in there
                 log.error(f"Corrections not read: {type(e).__name__} {e}")
                 raise ChangeError(f'The corrections in {self.FILE_NAME} can not be read')
         return self._songs
+
+    def _keep(self, songs: Dict[str, Dict]):
+        self._songs, self._folded = songs, set(map(str.casefold, songs))
 
     def _change(self, changes: Dict[str, Dict]):
         songs = dict(self._load())
@@ -123,7 +132,7 @@ class Edits:
             self._write(os.path.join(folder, self.FILE_NAME), content)
         except OSError as e:
             self._failed(e)
-        self._songs = songs
+        self._keep(songs)
 
     def _remove_unused(self, folder: str):
         """Only at the start, because songs in the queue can still have a previous cover"""

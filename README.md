@@ -59,7 +59,7 @@ If you prefer the previous page, open the menu at the top and choose **Classic p
 
 With `UPLOADS=True`, **Add music** sends songs or whole folders from a phone, tablet or computer. On a computer you can also drop them on the page. Songs that are there already are skipped.
 
-- **Where they are:** in the folder `TinySonos` inside of your music folder. TinySonos never writes anywhere else in it, and leaves at least 500 MB free on the disk.
+- **Where they are:** in the folder `TinySonos` inside of your music folder. TinySonos never writes anywhere else in it, and leaves at least 500 MB free on the disk. For a small disk, set `KEEPFREE` to a lower number.
 - **Correct names and covers:** open an album or a song and choose **Edit**. This works for all your music and never changes the files: corrections are kept in the `tinysonos` volume.
 - **Delete:** also in **Edit**, only for music in that `TinySonos` folder, also if you put it there yourself. You can undo it at once. After that, the files stay in `TinySonos/.deleted` for at least 30 days.
 - **Who can do this:** anyone who can open the page, unless you set a [PIN](#playlists).
@@ -97,6 +97,7 @@ Set these as environment variables.
 | `M3UPATH` | same as `MEDIAPATH` | Folder with playlists from other programs |
 | `PLAYLISTPATH` | `playlists` in `DATAPATH` | Folder for the playlists made in the page |
 | `UPLOADS` | `False` | `True` allows adding music in the page. The music folder must not be read-only. |
+| `KEEPFREE` | `500` | Space in MB that uploads leave free on the disk |
 | `PIN` | none | 4 to 12 digits that are needed to change playlists and music |
 | `DROPPREFIX` | `/media` | Start of the paths to remove, separated by commas |
 | `MEDIAHOST` | detected | Address that the speakers use to get the music from this computer |

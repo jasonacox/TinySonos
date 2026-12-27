@@ -151,6 +151,15 @@ def test_full_disk(uploads, monkeypatch):
     with pytest.raises(ChangeError, match='not enough space'):
         uploads.send('x.mp3')
     assert files(uploads.root) == []
+    small = Uploads(uploads.library, lambda: None, reserve=0)
+    small.check(RESERVE + 100)
+    with pytest.raises(ChangeError, match='on the disk$'):
+        small.check(RESERVE + 101)
+
+
+@pytest.mark.parametrize('text, space', [(None, RESERVE), ('', RESERVE), ('0', 0), ('200', 200_000_000), ('-1', RESERVE), ('2 GB', RESERVE)])
+def test_setting_of_the_space_to_keep(server, text, space):  # noqa: F811
+    assert server.space_to_keep(text) == space
 
 
 @pytest.mark.parametrize('number, text', [(28, 'not enough space'), (5, 'could not write')])
@@ -192,6 +201,23 @@ def test_cover_of_an_uploaded_folder(uploads):
         with pytest.raises(ChangeError):
             uploads.add_cover(io.BytesIO(data), length, beside)
     assert files(uploads.root) == ['TinySonos/A/B/1.mp3', 'TinySonos/A/B/cover.png', 'TinySonos/C/2.mp3']
+
+
+def test_only_songs_on_their_way_are_remembered(uploads):
+    uploads.library.put('own/1.mp3')
+    uploads.library.scan()
+    first = uploads.send('1.mp3', b'one', into='A')['path']
+    uploads.library.update()
+    second = uploads.send('2.mp3', b'two', into='B')['path']
+    assert list(uploads._placed) == [second]
+    assert uploads.send('x.mp3', b'one')['result'] == 'same' == uploads.send('x.mp3', b'two')['result']
+    # A cover can come before and after the library has the song
+    for path in (first, second):
+        assert uploads.add_cover(io.BytesIO(PNG), len(PNG), path) == {'result': 'added'}
+    with pytest.raises(ChangeError, match='not added here'):
+        uploads.add_cover(io.BytesIO(PNG), len(PNG), 'own/1.mp3')
+    uploads.delete([second])
+    assert not uploads._placed
 
 
 # -- Deleting ----------------------------------------------------------------
@@ -369,7 +395,10 @@ def test_mark_that_can_not_be_kept(uploads):
     other = Uploads(uploads.library, lambda: None)
     assert 'not available' in other.problem()
     uploads.library.files = {}
+    mark = os.path.join(uploads.root, 'TinySonos', Uploads.MARK)
+    before = Uploads._read(mark)
     other.add(io.BytesIO(mp3()), len(mp3()), '2.mp3', '', False)       # Takes over the mark that is there
+    assert before and Uploads._read(mark) == before
     assert other.problem() == '' and uploads.problem() == ''
 
 
@@ -496,6 +525,10 @@ def test_new_song_has_no_corrections_of_another(uploads, edits):
     uploads.library.update()
     assert names() == ['Corrected', 'New']
     assert edits.has(path.upper()) and not edits.has('x' + path)
+    again = Edits(edits._folder, lambda: None)
+    assert again.has(path.upper())      # Also after a restart
+    again.change({path: {'title': '', 'artist': ''}})
+    assert not again.has(path)
 
 
 def test_limits_of_files(uploads, monkeypatch):

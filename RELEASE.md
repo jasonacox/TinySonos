@@ -30,6 +30,7 @@ Adding music is off until you set `UPLOADS=True` and let TinySonos write to the 
 
 ### 🔧 API and Settings
 - `/music/status` tells what can be changed. Changes are `POST` requests, see [API.md](API.md#change-music).
+- `KEEPFREE` sets how much space in MB uploads leave free on the disk (500 unless set).
 - What is added goes into the folder `TinySonos` in the music folder. Nothing else in the music folder is written, moved or deleted.
 - Playlists show the current names of songs in the library.
 - With a Plex export, music can not be added or corrected here. `LIBRARY=folder` reads the files instead.

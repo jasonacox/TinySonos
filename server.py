@@ -51,7 +51,7 @@ from src.library import MAX_COVER, MUSIC, UPLOADS as UPLOAD_FOLDER, MusicFolder,
 from src.pin import Pin
 from src.playlists import Playlists, PlaylistError, find_m3u, list_m3u, read_m3u, song_path
 from src.search import SongIndex
-from src.uploads import MAX_SONG, Uploads
+from src.uploads import MAX_SONG, RESERVE, Uploads
 
 BUILD = "0.7.0"  # Add music in the page
 
@@ -79,6 +79,7 @@ DEBUGMODE = os.getenv("DEBUGMODE", str(DEBUGMODE)).lower() in ("true", "1", "yes
 DATAPATH = os.getenv("DATAPATH")
 PLAYLISTPATH = os.getenv("PLAYLISTPATH")    # For the playlists made in the page, otherwise in DATAPATH
 UPLOADS = os.getenv("UPLOADS", "").lower() in ("true", "1", "yes", "on")    # Music can be added in the page
+KEEPFREE = os.getenv("KEEPFREE")            # MB that uploads leave free on the disk
 IN_CONTAINER = bool(os.getenv("TINYSONOS_CONTAINER"))  # Set by the Dockerfile
 pin = Pin(os.getenv("PIN"))
 
@@ -442,7 +443,14 @@ def check_uploads():
     if not os.access(folder, os.W_OK):
         raise ChangeError("TinySonos can not write to the music folder. With Docker, mount it without :ro.")
 
-uploads = Uploads(music_folder, check_uploads, lambda path: edits.has(path))
+def space_to_keep(text):
+    """ Bytes that uploads leave free on the disk, from a setting in MB """
+    if text and not re.fullmatch("[0-9]{1,9}", text):
+        log.warning(f"KEEPFREE must be a number of MB, not {text!r}. Using {RESERVE // 1_000_000}.")
+        text = None
+    return int(text) * 1_000_000 if text else RESERVE
+
+uploads = Uploads(music_folder, check_uploads, lambda path: edits.has(path), space_to_keep(KEEPFREE))
 
 def music_status():
     """ What the page can do with the music, and why not """
