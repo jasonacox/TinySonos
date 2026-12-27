@@ -17,7 +17,7 @@ docker run -d \
   --name tinysonos \
   --network host \
   --restart unless-stopped \
-  --user ${UID} \
+  --user "$(id -u)" \
   -v tinysonos-music:/media \
   -v tinysonos:/data \
   -e MEDIAPATH=/media \
@@ -25,13 +25,15 @@ docker run -d \
   jasonacox/tinysonos
 ```
 
-Then open `http://<computer>:8001` on any device, choose **Add music**, and play it.
+Then open `http://<computer>:8001` on any device, choose **Add music**, and play it. Your music is kept in the Docker volume `tinysonos-music`, your playlists in `tinysonos`.
 
 **You have a music folder already?** Use its path instead of `tinysonos-music`, for example `-v /home/me/music:/media`. TinySonos finds the songs in it and never changes these files. If you only want to play them, use `-v /home/me/music:/media:ro` and leave out `UPLOADS`.
 
 Host networking lets TinySonos find the speakers. It works on Linux. On macOS and Windows, [run it with Python](#run-with-python) instead.
 
-**Update:** `docker pull jasonacox/tinysonos`, then `docker rm -f tinysonos`, then the command above again. The queue is kept in memory, so it is empty after an update.
+**Update:** `docker pull jasonacox/tinysonos`, then `docker rm -f tinysonos`, then the command above again. Your music and playlists stay. The queue is kept in memory, so it is empty after an update.
+
+**Keep it at home:** the page has no login, so do not make its ports reachable from the internet.
 
 ## Features
 
@@ -49,7 +51,9 @@ When songs are queued and TinySonos is playing, it takes over from other sources
 
 ## On a Tablet or Kitchen Screen
 
-Open `http://<computer>:8001` in its browser. On an iPad, tap **Share**, then **Add to Home Screen**, to open TinySonos full screen like an app. The screen button at the top shows the wall view.
+Open `http://<computer>:8001` in its browser. On an iPad, tap **Share**, then **Add to Home Screen**, to open TinySonos full screen like an app. The screen button at the top shows the wall view:
+
+<img width="500" alt="Wall view: a large album cover, the time, and the name of the song" src="docs/wall-view.jpg">
 
 If you prefer the previous page, open the menu at the top and choose **Classic page**.
 
@@ -68,9 +72,9 @@ With `UPLOADS=True`, **Add music** sends songs or whole folders from a phone, ta
 
 TinySonos reads the music folder when it starts and looks for changes every 30 minutes. To see new music at once, open the menu at the top and choose **Look for new music**.
 
-- **Files:** MP3, M4A, AAC, FLAC, OGG, WAV, AIFF and WMA. Which ones play depends on your Sonos speakers.
+- **Files:** MP3, M4A, AAC, FLAC, OGG/OGA, WAV, AIFF/AIF and WMA. Which ones play depends on your Sonos speakers.
 - **Albums:** songs with the same album and album artist belong together. Without an album artist, or without tags, they are grouped by folder. Folders like `CD 1` and `Disc 2 - Live` become one album. Two folders that both have a track 1 stay two albums, even if they have the same name.
-- **Covers:** an image called `cover`, `folder`, `front` or `album` in the folder of the album, or the cover inside of the files.
+- **Covers:** an image called `cover`, `folder`, `front`, `album` or `albumart` in the folder of the album, ending in `.jpg`, `.jpeg` or `.png` (upper or lower case), or the cover inside of the files.
 - **Large collections:** the first time can take a while. The page shows how far it is, and music appears as it is found. What was read is kept in the `tinysonos` volume, so the next start is quick.
 
 ### Plex
@@ -130,7 +134,7 @@ python3 server.py
 
 | Problem | Try this |
 |---------|----------|
-| `No Sonos speakers found` | Put the computer on the same network as the speakers. With Docker, use `--network host` on Linux. |
+| The page does not open | Look at `docker logs tinysonos`. TinySonos needs at least one speaker to start. If the log says `No Sonos speakers found`, put the computer on the same network as the speakers. With Docker, use `--network host` on Linux. |
 | Songs are queued but nothing plays | Look at `docker logs tinysonos`. If Sonos cannot get the music, allow port 54000 in the firewall, or set `MEDIAHOST` to this computer's address. |
 | Every song of a playlist is skipped | The paths do not match. Check `DROPPREFIX`. |
 | **New playlist** or **Edit** is missing | The menu at the top says why. With Docker, add `-v tinysonos:/data`. |

@@ -67,7 +67,7 @@ docker run \
   -v "$MUSIC_DIR":"$MEDIA_PATH":ro \
   -v tinysonos:/data \
   --name tinysonos \
-  --user ${UID} \
+  --user "$(id -u)" \
   --restart unless-stopped \
   jasonacox/tinysonos
 
