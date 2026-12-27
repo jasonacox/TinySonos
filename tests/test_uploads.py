@@ -146,7 +146,7 @@ def test_full_disk(uploads, monkeypatch):
     monkeypatch.setattr(shutil, 'disk_usage', lambda path: usage(RESERVE + 100))
     uploads.check(100)
     for size in (101, 10 ** 15):
-        with pytest.raises(ChangeError, match='not enough space'):
+        with pytest.raises(ChangeError, match='not enough space on the disk: 500 MB must stay free'):
             uploads.check(size)
     with pytest.raises(ChangeError, match='not enough space'):
         uploads.send('x.mp3')
@@ -680,6 +680,7 @@ def test_from_upload_to_speaker(server, web):  # noqa: F811
     assert web('/music/foldercover?beside=' + requests.utils.quote(answer['path']), body=JPEG).json()['result'] == 'added'
     wait_for(lambda: (web.get(f"/album/{web.album('Fresh')}") or {}).get('thumbfile'))
     assert web('/music/upload?name=x.mp3', body=song).json()['result'] == 'same'
+    assert web('/music/upload?name=a%2Bb.mp3', body=mp3(title='P')).json()['path'].endswith('/a+b.mp3')
     assert web.get(f"/albumadd/{web.album('Fresh')}") == {'Response': 'Added 1 Songs'}
     wait_for(lambda: web.get('/playing').get('title') == 'New')
     httpd, base = serve(server, server.mediahandler)

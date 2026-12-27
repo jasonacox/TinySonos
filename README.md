@@ -59,9 +59,9 @@ If you prefer the previous page, open the menu at the top and choose **Classic p
 
 With `UPLOADS=True`, **Add music** sends songs or whole folders from a phone, tablet or computer. On a computer you can also drop them on the page. Songs that are there already are skipped.
 
-- **Where they are:** in the folder `TinySonos` inside of your music folder. TinySonos never writes anywhere else in it.
+- **Where they are:** in the folder `TinySonos` inside of your music folder. TinySonos never writes anywhere else in it, and leaves at least 500 MB free on the disk.
 - **Correct names and covers:** open an album or a song and choose **Edit**. This works for all your music and never changes the files: corrections are kept in the `tinysonos` volume.
-- **Delete:** also in **Edit**, only for music that was added in the page. You can undo it at once. After that, the files stay in `TinySonos/.deleted` for at least 30 days.
+- **Delete:** also in **Edit**, only for music in that `TinySonos` folder, also if you put it there yourself. You can undo it at once. After that, the files stay in `TinySonos/.deleted` for at least 30 days.
 - **Who can do this:** anyone who can open the page, unless you set a [PIN](#playlists).
 
 ### Music Folder

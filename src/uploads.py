@@ -248,7 +248,7 @@ class Uploads:
         except OSError as e:
             self._failed(e)
         if free - size < RESERVE:
-            raise ChangeError('There is not enough space on the disk')
+            raise ChangeError(f'There is not enough space on the disk: {RESERVE // 1_000_000} MB must stay free')
 
     @staticmethod
     def _receive(stream: BinaryIO, length: int, path: str):

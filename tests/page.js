@@ -230,10 +230,10 @@ const tests = {
         await wait(20);
         assert.ok(page.$('library').innerHTML.includes('id="add-music"'));
         await page.tap('add-music');
-        await page.pick('pick-folder', [file('b #&.mp3', 10, 'A/CD 1'), file('cover.jpg', 5, 'A'), file('notes.txt', 5, 'A'), file('.x.mp3', 5, 'A'), file('c.FLAC', 10, 'A/CD 1')]);
+        await page.pick('pick-folder', [file('b+ #&.mp3', 10, 'A/CD 1'), file('cover.jpg', 5, 'A'), file('notes.txt', 5, 'A'), file('.x.mp3', 5, 'A'), file('c.FLAC', 10, 'A/CD 1')]);
         assert.deepStrictEqual(page.posts.map(post => [post.url, post.data]), [['/music/check', {size: 20}]]);
-        assert.deepStrictEqual(page.sent.map(sent => sent.url), ['/music/upload?name=b%20%23%26.mp3&folder=A%2FCD%201', '/music/upload?name=c.FLAC&folder=A%2FCD%201',
-            '/music/foldercover?beside=TinySonos%2Fx%2Fb%20%23%26.mp3']);
+        assert.deepStrictEqual(page.sent.map(sent => sent.url), ['/music/upload?name=b%2B%20%23%26.mp3&folder=A%2FCD%201', '/music/upload?name=c.FLAC&folder=A%2FCD%201',
+            '/music/foldercover?beside=TinySonos%2Fx%2Fb%2B%20%23%26.mp3']);
         assert.strictEqual(page.sent[0].headers['Content-Type'], 'application/octet-stream');
         assert.ok(page.sheet().includes('2 songs added') && page.$('upload-status').hidden);
     },

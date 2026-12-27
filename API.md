@@ -953,7 +953,7 @@ These are `POST` requests with `Content-Type: application/json`. If a PIN is set
 | `/music/delete` | `album` or `song` | `undo`, and `partly` if not everything could be deleted |
 | `/music/undo` | `id`, the text from `undo` | |
 
-These send one file as the body, with `Content-Type: application/octet-stream`:
+These send one file as the body, with `Content-Type: application/octet-stream`. Encode the options in the address, for example `%2B` for a plus sign, because `+` means a space there:
 
 | Path | Options in the address | Response also has |
 |------|------------------------|-------------------|
