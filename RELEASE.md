@@ -18,6 +18,13 @@ Ideas in rough order. Suggestions and pull requests are welcome.
 
 ---
 
+## Unreleased
+
+- README: where your music and playlists are kept, that they stay after an update, and to keep the page off the internet. New pictures.
+- A new `tinysonos-music` volume no longer starts with empty `cdrom`, `floppy` and `usb` folders.
+
+---
+
 ## v0.7.0 - Add Your Music (Current)
 
 ### ✨ New
