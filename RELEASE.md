@@ -22,6 +22,7 @@ Ideas in rough order. Suggestions and pull requests are welcome.
 
 - README: where your music and playlists are kept, that they stay after an update, and to keep the page off the internet. New pictures.
 - A new `tinysonos-music` volume no longer starts with empty `cdrom`, `floppy` and `usb` folders.
+- The install command and `run.sh` also work in shells that do not set `UID`, such as `sh`.
 
 ---
 

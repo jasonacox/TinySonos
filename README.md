@@ -17,7 +17,7 @@ docker run -d \
   --name tinysonos \
   --network host \
   --restart unless-stopped \
-  --user ${UID} \
+  --user "$(id -u)" \
   -v tinysonos-music:/media \
   -v tinysonos:/data \
   -e MEDIAPATH=/media \
@@ -72,9 +72,9 @@ With `UPLOADS=True`, **Add music** sends songs or whole folders from a phone, ta
 
 TinySonos reads the music folder when it starts and looks for changes every 30 minutes. To see new music at once, open the menu at the top and choose **Look for new music**.
 
-- **Files:** MP3, M4A, AAC, FLAC, OGG, WAV, AIFF and WMA. Which ones play depends on your Sonos speakers.
+- **Files:** MP3, M4A, AAC, FLAC, OGG/OGA, WAV, AIFF/AIF and WMA. Which ones play depends on your Sonos speakers.
 - **Albums:** songs with the same album and album artist belong together. Without an album artist, or without tags, they are grouped by folder. Folders like `CD 1` and `Disc 2 - Live` become one album. Two folders that both have a track 1 stay two albums, even if they have the same name.
-- **Covers:** a JPG or PNG image called `cover`, `folder`, `front`, `album` or `albumart` in the folder of the album, or the cover inside of the files.
+- **Covers:** an image called `cover`, `folder`, `front`, `album` or `albumart` in the folder of the album, ending in `.jpg`, `.jpeg` or `.png` (upper or lower case), or the cover inside of the files.
 - **Large collections:** the first time can take a while. The page shows how far it is, and music appears as it is found. What was read is kept in the `tinysonos` volume, so the next start is quick.
 
 ### Plex
@@ -134,7 +134,7 @@ python3 server.py
 
 | Problem | Try this |
 |---------|----------|
-| `No Sonos speakers found` | Put the computer on the same network as the speakers. With Docker, use `--network host` on Linux. |
+| The page does not open | Look at `docker logs tinysonos`. TinySonos needs at least one speaker to start. If the log says `No Sonos speakers found`, put the computer on the same network as the speakers. With Docker, use `--network host` on Linux. |
 | Songs are queued but nothing plays | Look at `docker logs tinysonos`. If Sonos cannot get the music, allow port 54000 in the firewall, or set `MEDIAHOST` to this computer's address. |
 | Every song of a playlist is skipped | The paths do not match. Check `DROPPREFIX`. |
 | **New playlist** or **Edit** is missing | The menu at the top says why. With Docker, add `-v tinysonos:/data`. |
