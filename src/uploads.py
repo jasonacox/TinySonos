@@ -233,8 +233,9 @@ class Uploads:
             raise ChangeError('This can no longer be undone')
         with self._lock:
             trash = self._trash(int(number))
-            paths = [os.path.relpath(os.path.join(folder, name), trash)
-                     for folder, _, names in os.walk(trash) for name in names]
+            # Sorted, so that the library takes the same cover as before if there are several
+            paths = sorted(os.path.relpath(os.path.join(folder, name), trash)
+                           for folder, _, names in os.walk(trash) for name in names)
             if not paths:
                 raise ChangeError('This can no longer be undone')
             restored = [path for path in paths if self._restore(path, int(number))]
@@ -353,12 +354,12 @@ class Uploads:
         moved.append(path)
 
     def _leave(self, folder: str, number: int, moved: List[str]):
-        """If only the cover is left in a folder, it goes as well"""
+        """If only covers are left in a folder, they go as well"""
         full = os.path.join(self._library.root, folder)
         left = os.listdir(full) if os.path.isdir(full) else []
-        cover = self._library.images.get(folder)
-        if left and all(os.path.join(folder, name) == cover for name in left):
-            self._to_trash(cover, number, moved)
+        if all(COVER_NAME.match(name) and os.path.isfile(os.path.join(full, name)) for name in left):
+            for name in left:
+                self._to_trash(os.path.join(folder, name), number, moved)
             left = []
         while not left and folder.startswith(UPLOADS + os.sep):
             try:

@@ -269,6 +269,28 @@ def test_other_files_in_the_folder_stay(uploads):
     assert 'TinySonos/A/notes.txt' in files(uploads.root)
 
 
+def test_all_covers_go_with_the_last_song(uploads):
+    path = uploads.send('1.mp3', into='A')['path']
+    # The library knows the first one. More can only be put there by hand.
+    for name, data in (('Folder.png', PNG), ('cover.jpg', JPEG), ('cover.png', PNG)):
+        uploads.library.put(f'TinySonos/A/{name}', data)
+    uploads.library.scan()
+    before, image = files(uploads.root), uploads.library.images['TinySonos/A']
+    undo = uploads.delete([path])['undo']
+    uploads.library.update()
+    assert not os.path.exists(os.path.join(uploads.root, 'TinySonos/A')) and not uploads.library.images
+    uploads.undo(undo)
+    uploads.library.update()
+    assert files(uploads.root) == before and uploads.library.images['TinySonos/A'] == image
+
+
+def test_folder_with_the_name_of_a_cover_stays(uploads):
+    path = uploads.send('1.mp3', into='A')['path']
+    uploads.library.put('TinySonos/A/cover.jpg/notes.txt', b'mine')
+    uploads.delete([path])
+    assert 'TinySonos/A/cover.jpg/notes.txt' in files(uploads.root)
+
+
 def test_failed_delete_changes_nothing(uploads, monkeypatch):
     paths = [uploads.send(f'{n}.mp3', into='A', title=str(n))['path'] for n in (1, 2)]
     rename = os.rename
