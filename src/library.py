@@ -8,6 +8,7 @@ import itertools
 import json
 import logging
 import os
+import queue
 import re
 import stat
 import threading
@@ -15,7 +16,7 @@ import time
 import unicodedata
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 from tinytag import TinyTag
 
@@ -29,6 +30,7 @@ MUSIC = ('.mp3', '.m4a', '.aac', '.flac', '.ogg', '.oga', '.wav', '.aif', '.aiff
 COVER_NAME = re.compile(r'(cover|folder|front|album|albumart)\.(jpe?g|png)$', re.I)
 DISC_FOLDER = re.compile(r'(?:cd|disc|disk)[\s._-]*(\d{1,2})(?:[\s._-].*)?$', re.I)   # "CD 2" or "Disc1 - Live"
 TRACK_NUMBER = re.compile(r'(\d{1,3})(?:[\s._-]+)(?=\S)')
+UPLOADS = 'TinySonos'      # Folder in the music folder for what is added in the page
 # Folders that storage devices use for themselves
 NOT_MUSIC = {'@eadir', '#recycle', '#snapshot', '@recycle', '@recently-snapshot', '$recycle.bin',
              'system volume information', 'lost+found'}
@@ -62,9 +64,9 @@ class Library(NamedTuple):
     songkey: Dict
 
 
-def read_song(path: str) -> Song:
-    """Read the tags of a music file; the file name is used for what is missing."""
-    name = os.path.splitext(os.path.basename(path))[0]
+def read_song(path: str, name: Optional[str] = None) -> Song:
+    """Read the tags of a music file; the file name (or another name) is used for what is missing."""
+    name = os.path.splitext(name or os.path.basename(path))[0]
     number = TRACK_NUMBER.match(name)
     title, track = (name[number.end():], int(number.group(1))) if number else (name, 0)
     title = unicodedata.normalize('NFC', title)
@@ -107,9 +109,10 @@ def _overlap(first: List, second: List) -> bool:
     return any(_place(path, song) in places for path, song in second if song.track)
 
 
-def group_albums(songs: Dict[str, Song]) -> Dict[Tuple, List[Tuple[str, Song]]]:
+def group_albums(songs: Dict[str, Song], corrected: Iterable[str] = ()) -> Dict[Tuple, List[Tuple[str, Song]]]:
     """
-    Find out which songs belong together.
+    Find out which songs belong together. The album artist of corrected songs
+    says nothing about others in their folder.
 
     - Same album and album artist: one album, also in several folders. But if
       two folders both have a track 1, they are different albums with the same
@@ -124,7 +127,7 @@ def group_albums(songs: Dict[str, Song]) -> Dict[Tuple, List[Tuple[str, Song]]]:
     # Often only some songs of an album have the album artist
     album_artists = defaultdict(set)
     for path, song in songs.items():
-        if song.album and song.albumartist:
+        if song.album and song.albumartist and path not in corrected:
             album_artists[folder_of(path), song.album.casefold()].add(song.albumartist.casefold())
 
     named, albums = defaultdict(lambda: defaultdict(list)), defaultdict(list)
@@ -164,20 +167,25 @@ def group_albums(songs: Dict[str, Song]) -> Dict[Tuple, List[Tuple[str, Song]]]:
     return albums
 
 
-def build_library(files: Dict[str, Tuple[State, Song]], images: Dict[str, str]) -> Tuple[Library, Dict]:
+def build_library(files: Dict[str, Tuple[State, Song]], images: Dict[str, str],
+                  edits: Optional[Dict[str, Dict]] = None) -> Tuple[Library, Dict]:
     """
     Make the music database.
 
     Args:
         files: State and song by path relative to the music folder
         images: Path of the cover image by folder
+        edits: Corrections by path, see Edits.songs()
 
     Returns:
         The library, and where to find the cover of each album: (image file, song with a cover inside)
     """
     library, covers, added = Library({}, {}, {}, {}, {}, {}), {}, []
     songs = {path: song for path, (state, song) in files.items() if state[2]}      # Not the empty files
-    for album_id, members in group_albums(songs).items():
+    edits = {path: edit for path, edit in (edits or {}).items() if path in songs}
+    for path, edit in edits.items():
+        songs[path] = songs[path]._replace(**{field: value for field, value in edit.items() if field != 'cover'})
+    for album_id, members in group_albums(songs, edits).items():
         def position(member):
             path, song = member
             disc, track = _place(path, song)
@@ -186,7 +194,8 @@ def build_library(files: Dict[str, Tuple[State, Song]], images: Dict[str, str]) 
         first_path, first = members[0]
         folder = _without_disc(os.path.dirname(first_path))
         artists = {song.artist.casefold(): song.artist for _, song in members if song.artist}
-        parent = unicodedata.normalize('NFC', os.path.basename(os.path.dirname(folder)))
+        above = os.path.dirname(folder)
+        parent = '' if above == UPLOADS else unicodedata.normalize('NFC', os.path.basename(above))
         artist = next((song.albumartist for _, song in members if song.albumartist), '') or (
             next(iter(artists.values())) if len(artists) == 1 else
             'Various Artists' if artists else parent or 'Unknown Artist')
@@ -195,8 +204,12 @@ def build_library(files: Dict[str, Tuple[State, Song]], images: Dict[str, str]) 
         key = _key(*album_id)
         image = next((images[place] for place in (os.path.dirname(first_path), folder) if place in images), None)
         inside = next((path for path, song in members if song.cover), None)
+        cover_key, own = key, next((edits[path]['cover'] for path, _ in members if edits.get(path, {}).get('cover')), None)
+        if own:
+            # Another address for another image, because browsers keep the previous one
+            image, cover_key = own, _key('cover', own)
         if image or inside:
-            covers[key] = (image, inside)
+            covers[key] = covers[cover_key] = (image, inside)
         tracks = {}
         for number, (path, song) in enumerate(members, 1):
             song_key = _key(path)
@@ -207,7 +220,9 @@ def build_library(files: Dict[str, Tuple[State, Song]], images: Dict[str, str]) 
             library.artists.setdefault(song.artist or artist, []).append(key)
         newest = max(files[path][0][0] for path, _ in members)
         library.db[key] = {'title': title, 'artist': artist, 'added': newest, 'tracks': tracks,
-                           'thumbfile': f'/album-art/{key}.png' if key in covers else None}
+                           'thumbfile': f'/album-art/{cover_key}.png' if key in covers else None}
+        if own:
+            library.db[key]['owncover'] = True
         library.albums.setdefault(title, []).append(key)
         added.append((newest, key))
     for number, (when, key) in enumerate(sorted(added, reverse=True)):
@@ -224,31 +239,39 @@ class MusicFolder:
 
     RESCAN = 30 * 60    # Seconds between looking for changes
     PUBLISH = 15        # Seconds between handing out an incomplete library, while there is none yet
+    PAUSE = 2           # Seconds between taking over single files, because each time makes a new library
+    SAVE = 10           # Seconds without changes until these are remembered
     CACHE_NAME = 'library.json'
     CACHE_VERSION = 1
 
     def __init__(self, root: str, find_datapath: Callable[[], Optional[str]],
-                 on_library: Callable[[Library], None], on_status: Callable[[Dict], None]):
+                 on_library: Callable[[Library], None], on_status: Callable[[Dict], None],
+                 edits: Callable[[], Dict[str, Dict]] = dict):
         """
         Args:
             root: The music folder
             find_datapath: Returns the folder to remember in what was read, or None. Called at the start.
             on_library: Called with every new library, from the thread of this class
             on_status: Called when the result of status() changed
+            edits: Returns the corrections by path, see Edits.songs()
         """
         self.root = root
         self.find_datapath = find_datapath
         self.cache_file: Optional[str] = None
         self.on_library = on_library
         self.on_status = on_status
+        self.edits = edits
         self.files: Dict[str, Tuple[State, Song]] = {}
         self.images: Dict[str, str] = {}
         self.covers: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
         self.published = None
+        self.loaded = False     # True as soon as files has what was remembered
         self._images_changed = False
         self.counts = {'songs': 0, 'albums': 0}
         self.scanning, self.done, self.total, self.error = False, 0, 0, ''
         self._wake = threading.Event()
+        self._scan_wanted = self._update_wanted = self._unsaved = False
+        self._changed: queue.SimpleQueue = queue.SimpleQueue()
         self._start_lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
 
@@ -262,6 +285,14 @@ class MusicFolder:
 
     def rescan(self):
         """Look for changes now."""
+        self._scan_wanted = True
+        self._wake.set()
+
+    def changed(self, paths: Iterable[str] = ()):
+        """Take over files that were added, changed or removed, or new corrections, without a look at the whole folder."""
+        for path in paths:
+            self._changed.put(path)
+        self._update_wanted = True
         self._wake.set()
 
     def status(self) -> Dict:
@@ -293,13 +324,54 @@ class MusicFolder:
 
     def _run(self):
         self._load_cache()
+        self._scan_wanted = True
+        next_scan = 0.0
         while True:
-            self._wake.clear()
+            woken = self._scan_wanted or self._update_wanted
             try:
-                self.scan()
+                if self._scan_wanted or time.monotonic() >= next_scan:
+                    self._scan_wanted = False
+                    next_scan = time.monotonic() + self.RESCAN
+                    self.scan()
+                    next_scan = time.monotonic() + self.RESCAN
+                if self._update_wanted:
+                    self.update()
+                    time.sleep(self.PAUSE)
+                elif self._unsaved and not woken:
+                    self._save_cache()
             except Exception as e:
                 log.error(f"Error reading the music folder: {e}", exc_info=True)
-            self._wake.wait(self.RESCAN)
+            wait = next_scan - time.monotonic()
+            self._wake.wait(max(0, min(wait, self.SAVE) if self._unsaved else wait))
+            self._wake.clear()      # Before looking at what is wanted, so that nothing is missed
+
+    def update(self):
+        """Take over what changed() was told, and hand out the result."""
+        self._update_wanted = False     # First, so that a change from now on is not missed
+        paths = {}
+        while not self._changed.empty():
+            paths[self._changed.get()] = True
+        files, images = dict(self.files), dict(self.images)
+        for path in paths:
+            folder, full = os.path.dirname(path), os.path.join(self.root, path)
+            try:
+                info = os.stat(full)
+                if COVER_NAME.match(os.path.basename(path)):
+                    images.setdefault(folder, path)
+                else:
+                    files[path] = ((info.st_mtime, info.st_ctime, info.st_size), read_song(full))
+            except FileNotFoundError:
+                files.pop(path, None)
+                if images.get(folder) == path:
+                    del images[folder]
+            except OSError as e:
+                log.warning(f"Cannot read {path!r}: {e}")
+        self.files, self.images = files, images
+        if not files:
+            self.error = ''     # The last song was deleted here, so it is no surprise that there is none
+        self._publish(files)
+        self._unsaved = self._unsaved or bool(paths)
+        self._report()
 
     def scan(self):
         """Compare the folder with what is known, read new and changed songs, and hand out the result."""
@@ -408,8 +480,9 @@ class MusicFolder:
 
     def _publish(self, files: Dict):
         """Hand out the library, if it changed."""
-        library, covers = build_library(files, self.images)
-        self.covers = covers
+        library, covers = build_library(files, self.images, self.edits())
+        # The key of an album changes with its name. Songs in the queue still have the previous one.
+        self.covers = {**self.covers, **covers}
         self.counts = {'songs': len(library.songkey), 'albums': len(library.db)}
         if library != self.published:
             self.published = library
@@ -419,6 +492,12 @@ class MusicFolder:
         self.on_status(self.status())
 
     def _load_cache(self):
+        try:
+            self._read_cache()
+        finally:
+            self.loaded = True
+
+    def _read_cache(self):
         datapath = self.find_datapath()
         if not datapath:
             return
@@ -429,6 +508,7 @@ class MusicFolder:
             if data['version'] == self.CACHE_VERSION and data['root'] == self.root:
                 self.files = {path: (tuple(state), Song(*song)) for path, (state, song) in data['files'].items()}
                 self.images = data['images']
+                self.loaded = True
                 self._publish(self.files)   # There is music right away, changes follow
         except FileNotFoundError:
             pass
@@ -437,6 +517,7 @@ class MusicFolder:
             self.files, self.images = {}, {}
 
     def _save_cache(self):
+        self._unsaved = False
         if not self.cache_file:
             return
         try:

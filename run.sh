@@ -43,7 +43,8 @@ DROP_PREFIX="/media"
 
 # See the settings in README.md. Add them to the docker command below, e.g.
 #   -e MEDIAHOST="10.0.1.5"   # Address the speakers use to get the music
-#   -e PIN=1234               # Ask for this PIN before playlists are changed
+#   -e PIN=1234               # Ask for this PIN before playlists or music are changed
+#   -e UPLOADS=True           # Add music in the page. Also remove :ro after $MEDIA_PATH below.
 #   -e DEBUGMODE=True         # Log every web request
 
 # ============================================================================

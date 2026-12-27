@@ -74,7 +74,10 @@ def test_page_only_uses_existing_endpoints():
     paths |= set(re.findall(r'data-(?:send|add)="([\w-]+)', script))
     # Changes of playlists, which are POST requests
     paths |= {f'playlists/{name}' for name in re.findall(r"change\('(\w+)'", script)}
+    paths |= set(re.findall(r"(?:post|fileRequest)\('(music/\w+)", script)) | {f'music/{name}' for name in re.findall(r"correct\('(\w+)'", script)}
+    paths.add(re.search(r"`(music/\w+)\?name=", script).group(1))
     assert {'playlists/new', 'playlists/undo'} <= paths
+    assert {'music/check', 'music/upload', 'music/foldercover', 'music/cover', 'music/nocover', 'music/edit', 'music/delete', 'music/undo'} <= paths
     assert {'state', 'current', 'speakers', 'setzone', 'playlist', 'events'} <= paths
     missing = [path for path in paths if not re.search(f"""/{path}['"/]""", handler)]
     assert missing == []

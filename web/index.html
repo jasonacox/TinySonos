@@ -66,6 +66,7 @@ appliances often run old browsers. The previous page is classic.html.
             <div class="pane" id="music" role="tabpanel" aria-labelledby="tab-music">
                 <label class="find"><span id="find-icon"></span><input id="find" type="search" enterkeyhint="search" placeholder="Songs, albums, artists" autocomplete="off" autocorrect="off" spellcheck="false"><button id="find-clear" aria-label="Clear search" hidden></button></label>
                 <p id="library-status" role="status" hidden></p>
+                <button class="chip wide" id="upload-status" hidden></button>
                 <div id="library"></div>
             </div>
             <div class="pane" id="queue" role="tabpanel" aria-labelledby="tab-queue" hidden></div>
@@ -81,6 +82,9 @@ appliances often run old browsers. The previous page is classic.html.
         <div class="pad" id="pin-pad"></div>
         <div class="actions"><button id="pin-cancel">Cancel</button><button class="main" id="pin-ok">OK</button></div>
     </div></div>
+    <input type="file" id="pick-songs" multiple hidden>
+    <input type="file" id="pick-folder" webkitdirectory multiple hidden>
+    <input type="file" id="pick-cover" accept="image/jpeg,image/png" hidden>
     <button id="wall" aria-label="Close wall view" hidden></button>
     <div id="toast" role="status"><span></span><button hidden>Undo</button></div>
 

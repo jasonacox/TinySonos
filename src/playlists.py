@@ -17,6 +17,7 @@ import unicodedata
 from typing import Callable, Dict, List, Optional
 from urllib.parse import unquote, urlsplit
 
+from src.changes import ChangeError, file_name
 from src.library import URL_PREFIX
 
 log = logging.getLogger(__name__)
@@ -29,8 +30,8 @@ MAX_SONGS = 10000
 TAKEN = 'There is already a playlist with this name'
 
 
-class PlaylistError(Exception):
-    """A change that is not possible. The text is meant for the user."""
+class PlaylistError(ChangeError):
+    """A change of a playlist that is not possible"""
 
 
 # ----------------------------------------------------------------------------
@@ -191,13 +192,8 @@ def song_path(url: str) -> str:
 
 def _clean(name) -> str:
     """Return a playlist name that can be a file name on every system"""
-    name = unicodedata.normalize('NFC', name) if isinstance(name, str) else ''
-    name = re.sub(r'[/\\:*?"<>|]', '-', re.sub(r'[\x00-\x1f\x7f\ud800-\udfff]', ' ', name))
-    name = re.sub('[\u202a-\u202e\u2066-\u2069]', '', name)     # They change the direction of the text around it
-    name = ' '.join(name.split()).strip('. ')
-    if re.fullmatch(r'(con|prn|aux|nul|com\d|lpt\d)', name, re.IGNORECASE):
-        name += '-'         # Windows can not have these
-    if not any(unicodedata.category(letter)[0] in 'LNPS' for letter in name):
+    name = file_name(name)
+    if not name:
         raise PlaylistError('The playlist needs a name')
     if len(name) > 80 or len(name.encode()) > 200:
         raise PlaylistError('This name is too long')
