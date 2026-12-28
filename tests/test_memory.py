@@ -274,6 +274,7 @@ def test_song_that_sonos_refuses_after_a_restart(house, monkeypatch):
         works(uri)
     monkeypatch.setattr(house.sonos, 'play_uri', refuse)
     after = house.start()
+    assert after._resume_at is None     # Or seeking would do nothing
     wait_for(lambda: after.playing.get('title') == 'b', timeout=10)
 
 
@@ -479,6 +480,25 @@ def test_next_while_the_music_waits(house):
     assert house.commands()[-1] == ('play_uri', f'{MEDIA}/b.mp3')       # From its start
 
 
+def test_next_after_the_last_song_while_the_music_waits(house):
+    playing_at(house, names=('a',))
+    house.kill()
+    house.sonos.online = False
+    after = house.start(settled=False)
+    send(after, CommandType.NEXT)
+    assert not after._going_on and after._resume_at is None and not after.playing
+
+
+def test_play_without_a_queue_ends_the_search(house):
+    controller = playing_at(house, names=('a',))
+    send(controller, CommandType.NEXT)
+    house.kill()
+    after = house.start()
+    assert after.looks_for_zone()
+    send(after, CommandType.PLAY)
+    assert not after.looks_for_zone()
+
+
 def test_tries_again_with_a_pause_between(house, monkeypatch):
     playing_at(house)
     house.kill()
@@ -498,6 +518,17 @@ def test_missing_room_is_the_one_in_use(house):
     after = house.start(missing=True, settled=False)
     after.zone_found(house.sonos)
     wait_for(lambda: after.state == 'PLAYING')
+
+
+def test_killed_again_before_all_speakers_are_back(house):
+    playing_at(house)
+    house.kill()
+    file = house.folder / 'playback.json'
+    file.write_text(json.dumps({**json.loads(file.read_text()), 'zone': ['test_uid', 'bath']}))
+    after = house.start()
+    assert after.state == 'PLAYING'
+    house.kill()
+    assert house.memory().load().zone == ['test_uid', 'bath']
 
 
 def test_part_of_the_room_and_then_the_rest(house):
@@ -806,7 +837,14 @@ def test_unknown_start_of_the_computer(house):
     assert after.state == 'PAUSED' and titles(after) == ['a', 'b', 'c'] and house.commands() == []
 
 
-@pytest.mark.parametrize('room', ['answers', 'answers later', 'is led by a stranger', 'is not needed any more', 'answers in parts', 'answers without its leader'])
+class Fails:
+    """A group that SoCo has to ask for, while the speaker is away"""
+    @property
+    def members(self):
+        raise requests.exceptions.ConnectionError()
+
+
+@pytest.mark.parametrize('room', ['answers', 'has no group', 'fails', 'answers later', 'is led by a stranger', 'is not needed any more', 'answers in parts', 'answers without its leader'])
 def test_server_goes_on_in_the_same_room(house, monkeypatch, caplog, room):
     playing_at(house)
     house.kill()
@@ -815,6 +853,8 @@ def test_server_goes_on_in_the_same_room(house, monkeypatch, caplog, room):
     file = house.folder / 'playback.json'
     content = json.loads(file.read_text())
     content['boot'], content['at'] = boot_clock()
+    if room in ('has no group', 'fails'):       # Playing music would end the search
+        content['state'] = 'PAUSED'
     if room in ('answers in parts', 'answers without its leader'):
         content['zone'], content['state'] = ['test_uid', 'bath'], 'PAUSED'
     file.write_text(json.dumps(content))
@@ -822,6 +862,10 @@ def test_server_goes_on_in_the_same_room(house, monkeypatch, caplog, room):
     monkeypatch.setenv('MEDIAPATH', str(house.folder))
     monkeypatch.setenv('MEDIAHOST', '10.0.0.9')
     monkeypatch.setenv('TINYSONOS_CONTAINER', '1')
+    if room == 'has no group':
+        house.sonos.group = None
+    if room == 'fails':
+        house.sonos.group = Fails()
     if room == 'is led by a stranger':
         bath.group.members = [bath, house.sonos]
 
@@ -829,7 +873,7 @@ def test_server_goes_on_in_the_same_room(house, monkeypatch, caplog, room):
         asked.append(uids)
         if room == 'answers later' and len(asked) == 2:
             raise OSError('Network is unreachable')
-        return {'answers': [house.sonos], 'is led by a stranger': [bath], 'answers in parts': [None, bath, bath, house.sonos],
+        return {'answers': [house.sonos], 'has no group': [house.sonos] * 9, 'fails': [house.sonos] * 9, 'is led by a stranger': [bath], 'answers in parts': [None, bath, bath, house.sonos],
                 'answers without its leader': [bath, house.sonos],
                 }.get(room, [None, None, None, house.sonos])[len(asked) - 1]
     monkeypatch.setattr('src.discovery.find_zone', find)
@@ -848,6 +892,9 @@ def test_server_goes_on_in_the_same_room(house, monkeypatch, caplog, room):
             server.adapter.enqueue_play()
     house.running.append((server.controller, server.queue_memory))
     wait_for(lambda: server.controller.stats['commands_processed'] >= 1)
+    if room in ('has no group', 'fails'):
+        wait_for(lambda: len(asked) > 1)     # The search goes on, and nothing else depends on it
+        return
     if room == 'answers in parts':
         assert server.controller.sonos is other
         wait_for(lambda: server.controller.sonos is bath)

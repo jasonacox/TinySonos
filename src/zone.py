@@ -11,7 +11,7 @@ import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 log = logging.getLogger(__name__)
 
@@ -45,12 +45,13 @@ class ZoneKeeper:
 
     def __init__(self):
         self.lock = threading.RLock()
+        self.expected: Tuple[str, ...] = ()  # uids from before a restart, until the next check. Outlasts reset().
         self.reset()
 
     def reset(self):
         """Forget the zone; the next check learns it from the current group."""
         with self.lock:
-            self.members: Dict[str, object] = {}  # By speaker uid
+            self.members: Dict[str, object] = {}  # By speaker uid. None if it was away since the start.
             self.missing = set()  # uids of members that went away without being moved
             self.boots: Dict[str, object] = {}  # Boot counter of each member
             self.dead_checks = 0
@@ -88,6 +89,12 @@ class ZoneKeeper:
             if current.uid not in visible:
                 return None
             self.members = {s.uid: s for s in visible[current.uid][1].members if s.uid in visible}
+        expected, self.expected = self.expected, ()
+        if current.uid in expected:
+            # Those that are away are missing. Those that answer elsewhere were moved while TinySonos was away.
+            away = [uid for uid in expected if uid not in self.members
+                    and not (uid in visible and reachable(visible[uid][0]))]
+            self.members.update(dict.fromkeys(away))
         # A speaker can return with another address, which makes it another object
         new = [visible[uid][0] for uid, s in self.members.items()
                if uid in visible and visible[uid][0] not in answering]
@@ -116,7 +123,7 @@ class ZoneKeeper:
     @staticmethod
     def _probe(speakers) -> List:
         """The speakers that answer, without duplicates."""
-        speakers = list({id(s): s for s in speakers}.values())
+        speakers = list({id(s): s for s in speakers if s}.values())
         if not speakers:
             return []
         with ThreadPoolExecutor(max_workers=8) as pool:

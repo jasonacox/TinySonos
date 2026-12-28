@@ -1301,8 +1301,7 @@ def restore_queue():
         log.info("To keep the queue when the container is replaced, add -v tinysonos:%s to the docker run command." % data)
     controller.restore(queue_memory.load(), queue_memory, missing=zone_missing)
     queue_memory.start()
-    if last_zone and not has_leader(sonos):
-        log.info("Not all speakers of the last run answer yet, looking for them")
+    if last_zone:
         threading.Thread(target=look_for_zone, name="LookForZone", daemon=True).start()
 
 def has_leader(speaker):
@@ -1314,6 +1313,12 @@ def look_for_zone(patience=600, interval=15):
     Return to the room of the last run if its speakers start later than
     TinySonos, e.g. after a power cut. Any of them will do at first.
     """
+    try:    # In this thread, because it can ask the speaker, and the page must not wait for that
+        if not zone_missing and has_leader(sonos):
+            return
+    except Exception as e:
+        log.debug(f"Error looking at the speakers of the last run: {e}")
+    log.info("Not all speakers of the last run answer yet, looking for them")
     until = time.monotonic() + patience
     while time.monotonic() < until:
         time.sleep(interval)

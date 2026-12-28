@@ -14,7 +14,7 @@ import time
 import requests
 from collections import deque
 from urllib.parse import unquote, urlparse
-from typing import Optional, Dict, Iterable, List, Callable, Any, Tuple
+from typing import Optional, Dict, List, Callable, Any, Tuple
 
 from soco.exceptions import SoCoSlaveException, SoCoUPnPException
 
@@ -357,6 +357,7 @@ class PlaybackController:
         if not self.musicqueue:
             log.info("Next: Queue empty")
             self.playing = {}
+            self._going_on = self._resume_at = None
             self._notify_track_changed()
             return
         
@@ -970,6 +971,7 @@ class PlaybackController:
                 self._continue_song(self.playing, position)
             except SoCoUPnPException as e:
                 log.error(f"Error going on with {self.playing.get('title', 'Unknown')}: {e}")  # The monitor sees it
+                self._resume_at = None
             except Exception as e:
                 log.warning(f"Queue: the speaker does not answer, trying again: {e}")
                 return
@@ -980,6 +982,8 @@ class PlaybackController:
     def _last_run_is_over(self):
         """Music plays or someone picked a room, so what the last run did does not matter any more"""
         self._going_on = None
+        if self._last_zone:
+            self._keeper.expected = self._last_zone     # Some may still be away
         self._last_zone, self._zone_missing = (), False
 
     def _may_go_on(self, position: str):
@@ -1027,7 +1031,7 @@ class PlaybackController:
         state = "PLAYING" if self._going_on else self.state
         speaker, members = None, self._last_zone
         if not members:     # Copying the dict is atomic, while its lock can be taken for seconds
-            speaker, members = self.sonos, tuple(self._keeper.members.copy())
+            speaker, members = self.sonos, tuple(dict.fromkeys([*self._keeper.members.copy(), *self._keeper.expected]))
         self._memory.note(self.playing, songs, state, self.repeat, self.shuffle, position or '',
                           speaker, members, self._going_on, self._epoch)
 
@@ -1245,6 +1249,7 @@ class PlaybackController:
         with self._keeper.lock:  # Not in the middle of a check of the old zone
             self.sonos = speaker
             self._keeper.reset()
+            self._keeper.expected = ()
         self._unconfirmed = None
         log.info(f"Switched to zone: {zone_ip}")
 
