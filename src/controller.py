@@ -991,7 +991,7 @@ class PlaybackController:
         Look at what happened to the speakers in the meantime.
 
         Returns:
-            (False if someone paused the song, plays something else or leads the zone from another room, position of the song)
+            (False if someone paused the speaker, plays something else or leads the zone from another room, position of the song)
         """
         self._reach_leader(follow=False)
         if self.sonos.uid not in self._last_zone:
@@ -1015,7 +1015,7 @@ class PlaybackController:
             position = track['position']
         if state in ("PLAYING", "TRANSITIONING"):
             return ours, position
-        return not (ours and state == "PAUSED_PLAYBACK"), position
+        return state != "PAUSED_PLAYBACK", position
 
     def _remember(self):
         """Note what is needed to go on after a restart. Called all the time by the controller thread."""

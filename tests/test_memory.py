@@ -181,7 +181,8 @@ def test_jump_while_paused_is_remembered(house):
     ('spotify:song', 'PLAYING', 'PAUSED'),                  # Someone uses the speakers for something else
     ('spotify:song', 'TRANSITIONING', 'PAUSED'),
     (f'{MEDIA}/a.mp3', 'PAUSED_PLAYBACK', 'PAUSED'),        # Paused in the Sonos app
-    ('spotify:song', 'PAUSED_PLAYBACK', 'PLAYING'),
+    ('spotify:song', 'PAUSED_PLAYBACK', 'PAUSED'),          # Someone used them, and may go on
+    ('spotify:song', 'STOPPED', 'PLAYING'),
 ])
 def test_what_happened_to_the_speaker_meanwhile(house, uri, state, expected):
     playing_at(house)
@@ -652,8 +653,7 @@ def test_empty_queue_is_remembered_as_well(house):
 def test_songs_that_wait_for_another_try_are_kept(house):
     controller = playing_at(house)
     controller._unfetched = [dict(songs('x')[0], qid=1)]
-    wait_for(lambda: json.loads((house.folder / 'queue.json').read_text())['queue'][0]['title'] == 'x')
-    assert [song['title'] for song in house.memory().load().queue] == ['x', 'b', 'c']
+    wait_for(lambda: [song['title'] for song in house.memory().load().queue] == ['x', 'b', 'c'])
 
 
 def test_other_address_of_this_computer(house):
@@ -908,7 +908,7 @@ def test_server_goes_on_in_the_same_room(house, monkeypatch, caplog, room):
     elif room != 'is led by a stranger':
         wait_for(lambda: server.controller.state == 'PLAYING')
     else:
-        time.sleep(0.2)
+        time.sleep(0.6)     # The leader is there, so nobody looks for it
     assert server.zone == server.controller.sonos.ip_address
     sys.modules.pop('server', None)
     if room in ('answers in parts', 'answers without its leader'):     # The bath first, and then the kitchen that led it
@@ -983,20 +983,20 @@ def test_program_is_killed_in_the_middle_of_a_song(tmp_path):
         wait_for(lambda: get('/queuedepth') == {'queuedepth': 2})
         playing, queue = get('/playing'), get('/queue')
         saved = tmp_path / 'data' / 'queue.json'
+        playback = tmp_path / 'data' / 'playback.json'
         wait_for(lambda: saved.exists() and len(json.loads(saved.read_text())['queue']) == 2)
-        wait_for(lambda: 'PLAYING' in (tmp_path / 'data' / 'playback.json').read_text())
+        wait_for(lambda: playback.exists() and 'PLAYING' in playback.read_text())
         program.send_signal(signal.SIGKILL)
         program.wait(timeout=5)
         start()
         wait_for(lambda: get('/state')['state'] == 'PLAYING')
         assert playing and get('/playing') == playing and get('/queue') == queue
         # When it is stopped from the keyboard, it writes what is left
-        file = tmp_path / 'data' / 'playback.json'
-        wait_for(lambda: json.loads(file.read_text())['at'])
+        wait_for(lambda: json.loads(playback.read_text())['at'])
         time.sleep(0.3)
-        before = json.loads(file.read_text())['at']
+        before = json.loads(playback.read_text())['at']
         programs[-1].send_signal(signal.SIGINT)
-        wait_for(lambda: json.loads(file.read_text())['at'] > before, timeout=3)
+        wait_for(lambda: json.loads(playback.read_text())['at'] > before, timeout=3)
     finally:
         for program in programs:
             program.kill()
