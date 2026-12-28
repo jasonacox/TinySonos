@@ -6,9 +6,11 @@ so callers must not wrap it in list() directly.
 """
 
 import logging
-from typing import Callable, List, Optional
+from typing import Callable, Iterable, List, Optional
 
 import soco
+
+from src import zone
 
 log = logging.getLogger(__name__)
 
@@ -26,3 +28,15 @@ def find_coordinator(discover: Callable = soco.discover) -> Optional[object]:
         log.warning("No Sonos speakers found on the network")
         return None
     return speakers[0].group.coordinator
+
+
+def find_zone(uids: Iterable[str], discover: Callable = soco.discover) -> Optional[object]:
+    """Return the coordinator of the group with the first of these speakers whose coordinator answers, or None."""
+    uids = list(uids)
+    speakers = {speaker.uid: speaker for speaker in discover_speakers(discover)} if uids else {}
+    for uid in uids:
+        if uid in speakers:
+            coordinator = speakers[uid].group.coordinator
+            if zone.reachable(coordinator):
+                return coordinator
+    return None

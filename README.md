@@ -31,7 +31,7 @@ Then open `http://<computer>:8001` on any device, choose **Add music**, and play
 
 Host networking lets TinySonos find the speakers. It works on Linux. On macOS and Windows, [run it with Python](#run-with-python) instead.
 
-**Update:** `docker pull jasonacox/tinysonos`, then `docker rm -f tinysonos`, then the command above again. Your music and playlists stay. The queue is kept in memory, so it is empty after an update.
+**Update:** `docker pull jasonacox/tinysonos`, then `docker rm -f tinysonos`, then the command above again. Your music, your playlists and the queue stay, and the music goes on where it was.
 
 **Keep it at home:** the page has no login, so do not make its ports reachable from the internet.
 
@@ -41,7 +41,7 @@ Host networking lets TinySonos find the speakers. It works on Linux. On macOS an
 - **Made for touch:** large controls for tablets and kitchen screens, colors from the album cover, and a wall view with a clock.
 - **Just your files:** add songs and whole albums from any device, or point it at a folder with music. No Plex or other program is needed.
 - **Playlists and albums:** make playlists on the screen, play your M3U files, or browse albums with cover art. The search finds songs, albums, artists and playlists.
-- **Your queue:** play something now, next or later, remove and move songs, and undo it.
+- **Your queue:** play something now, next or later, remove and move songs, and undo it. It is still there after a restart or an update.
 - **Rooms:** group speakers, set the volume for each one, and move the music to another room.
 - **Plays well with others:** pausing from the Sonos app or Alexa is respected, and speakers you move to another group are left alone.
 - **Live updates:** every open screen shows the same song, queue and volume.
@@ -106,7 +106,7 @@ Set these as environment variables.
 | `DROPPREFIX` | `/media` | Start of the paths to remove, separated by commas |
 | `MEDIAHOST` | detected | Address that the speakers use to get the music from this computer |
 | `LIBRARY` | `auto` | `folder` reads the music files, `plex` uses a Plex export, `auto` uses an export if there is one |
-| `DATAPATH` | `/data` in Docker, otherwise `~/.tinysonos` | Folder where TinySonos keeps what it read, playlists, and corrections |
+| `DATAPATH` | `/data` in Docker, otherwise `~/.tinysonos` | Folder where TinySonos keeps what it read, playlists, corrections, and the queue |
 | `DEBUGMODE` | `False` | `True` logs every web request |
 
 | Port | Used for |
@@ -134,6 +134,8 @@ python3 server.py
 
 | Problem | Try this |
 |---------|----------|
+| The music does not go on after a restart | The queue is there, press Play. Music only goes on by itself within 10 minutes, in the same room, and if nobody uses the speakers. It never does after the computer itself was restarted, so that a power cut does not start music at night. |
+| The queue is empty after an update | With Docker, add `-v tinysonos:/data`. |
 | The page does not open | Look at `docker logs tinysonos`. TinySonos needs at least one speaker to start. If the log says `No Sonos speakers found`, put the computer on the same network as the speakers. With Docker, use `--network host` on Linux. |
 | Songs are queued but nothing plays | Look at `docker logs tinysonos`. If Sonos cannot get the music, allow port 54000 in the firewall, or set `MEDIAHOST` to this computer's address. |
 | Every song of a playlist is skipped | The paths do not match. Check `DROPPREFIX`. |

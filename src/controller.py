@@ -20,6 +20,7 @@ from soco.exceptions import SoCoSlaveException, SoCoUPnPException
 
 from . import zone
 from .commands import Command, CommandType, CommandQueue
+from .memory import QueueMemory, Remembered
 
 log = logging.getLogger(__name__)
 
@@ -156,6 +157,8 @@ class PlaybackController:
         self._resume_at: Optional[str] = None  # Set if Play has to send the song to a new zone
         self._position: Optional[str] = None  # Last position seen in the current song
 
+        self._memory: Optional[QueueMemory] = None  # Gets the queue once the previous one is restored
+
         self._keeper = zone.ZoneKeeper()
         self._zone_wake = threading.Event()
         self._stopping = threading.Event()
@@ -237,7 +240,8 @@ class PlaybackController:
                     cmd = self.command_queue.get(timeout=0.1)
                     self._process_command(cmd)
                 except queue_module.Empty:
-                    continue
+                    pass
+                self._remember()
                     
             except Exception as e:
                 log.error(f"Controller error: {e}", exc_info=True)
@@ -303,6 +307,8 @@ class PlaybackController:
                 self._handle_zone_plan(cmd.data)
             elif cmd.type == CommandType._UPDATE_STATE:
                 self._handle_update_state(cmd.data)
+            elif cmd.type == CommandType._RESTORE:
+                self._handle_restore(cmd.data)
             else:
                 log.warning(f"Unknown command type: {cmd.type}")
             
@@ -852,6 +858,92 @@ class PlaybackController:
             self.state = data['state']
             self._notify_state_changed()
     
+    # ========================================================================
+    # KEEPING THE QUEUE THROUGH A RESTART
+    # ========================================================================
+
+    def restore(self, remembered: Remembered, memory: QueueMemory, may_play: bool):
+        """
+        Go on with what an earlier run remembered, and remember it from now on.
+
+        Args:
+            may_play: False if the zone is another one, so no music may start by itself
+        """
+        self.command_queue.put(Command(CommandType._RESTORE, data={
+            'remembered': remembered, 'memory': memory, 'may_play': may_play}))
+
+    @changes_transport
+    def _handle_restore(self, data: Dict):
+        """Bring back the queue. Music goes on only if it played a moment ago and nobody uses the speakers."""
+        found: Remembered = data['remembered']
+        self._memory = data['memory']
+        self.repeat, self.shuffle = found.repeat, found.shuffle
+        self.playing, self.musicqueue = found.playing, found.queue
+        # Pages that are still open know these ids, so new songs need others
+        highest = max((song['qid'] for song in [*found.queue, found.playing] if song), default=0)
+        self._queue_ids = itertools.count(max(highest + 1, int(time.time() * 1000)))
+        song, position = self.playing, found.position
+        if song or self.musicqueue:
+            log.info(f"Queue: {len(self.musicqueue)} songs are back from the last run")
+
+        go_on = found.state == "PLAYING" and found.recent and data['may_play']
+        if go_on and (song or self.musicqueue):
+            try:
+                go_on, position = self._may_go_on(song, position)
+            except Exception as e:
+                log.warning(f"Speaker not available, waiting for one: {e}")
+                self._wait([song] if song else [], delay=1)
+                return
+        if go_on:
+            self.state = "PLAYING"      # Without a song, the monitor starts the queue
+        elif found.state == "PLAYING":
+            self.state = "PAUSED" if song else "STOPPED"
+        else:
+            self.state = found.state
+        if song and not go_on:
+            self._resume_at = position      # Sonos may have lost the song, so Play sends it again
+        self._notify_track_changed()
+        self._notify_queue_changed()
+        self._notify_state_changed()
+        if song and go_on:
+            try:
+                # Also if it still plays from its buffer: the rest of it was lost with the last run
+                self._continue_song(song, position)
+            except Exception as e:
+                log.error(f"Error going on with {song.get('title', 'Unknown')}: {e}")  # The monitor sees it
+
+    def _may_go_on(self, song: Dict, position: str):
+        """
+        Look at what happened to the speakers in the meantime.
+
+        Returns:
+            (False if someone paused the song or plays something else, position of the song)
+        """
+        self._reach_leader(follow=False)
+        state = self.sonos.get_current_transport_info()['current_transport_state']
+        track = self.sonos.get_current_track_info()
+        ours = self._is_our_track(self.sonos, song, track)
+        if ours and state != "STOPPED" and seconds(track.get('position')):
+            position = track['position']
+        if state in ("PLAYING", "TRANSITIONING"):
+            return ours, position
+        return not (ours and state == "PAUSED_PLAYBACK"), position
+
+    def _remember(self):
+        """Note what is needed to go on after a restart. Called all the time by the controller thread."""
+        if not self._memory:
+            return
+        songs = self.musicqueue
+        if self._unfetched:     # They wait for another try, and with repeat they are in the queue as well
+            songs = list({id(song): song for song in self._unfetched + songs}.values())
+        position = self._position if self.state != "STOPPED" else None
+        if self._resume_at is not None:
+            position = self._resume_at
+        # Copying the dict is atomic, while its lock can be taken for seconds
+        members = tuple(self._keeper.members.copy())
+        self._memory.note(self.playing, songs, self.state, self.repeat, self.shuffle, position or '',
+                          self.sonos, members)
+
     # ========================================================================
     # QUEUE MANAGEMENT HANDLERS
     # ========================================================================

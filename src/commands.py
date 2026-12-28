@@ -47,6 +47,7 @@ class CommandType(Enum):
     _TRACK_ENDED = "_track_ended"
     _UPDATE_STATE = "_update_state"
     _ZONE_PLAN = "_zone_plan"
+    _RESTORE = "_restore"
     _WATCHDOG_CHECK = "_watchdog_check"
 
 

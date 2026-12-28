@@ -53,7 +53,7 @@ from src.playlists import Playlists, PlaylistError, find_m3u, list_m3u, read_m3u
 from src.search import SongIndex
 from src.uploads import MAX_SONG, RESERVE, Uploads
 
-BUILD = "0.7.0"  # Add music in the page
+BUILD = "0.8.0"  # The queue stays after a restart
 
 # Defaults
 APIPORT = 8001
@@ -185,9 +185,14 @@ sse_state = {
 }
 
 # Set up Sonos
-from src.discovery import discover_speakers, find_coordinator
+from src.discovery import discover_speakers, find_coordinator, find_zone
+from src.memory import QueueMemory
 from src.zone import reachable as speaker_reachable
-sonos = find_coordinator()
+queue_memory = QueueMemory(find_datapath, lambda: "http://%s:%d" % (MEDIAHOST, MEDIAPORT))
+# The room where the music was before a restart, or else the first one that answers
+sonos = find_zone(queue_memory.load().zone)
+same_zone = sonos is not None
+sonos = sonos or find_coordinator()
 if sonos is None:
     log.error("No Sonos speakers found on the network - is a speaker powered on "
               "and on the same subnet as TinySonos?")
@@ -1288,7 +1293,13 @@ class apihandler(BaseHTTPRequestHandler):
             log.debug("Error sending payload: {}".format(e))
             pass
         
-# Threads
+def restore_queue():
+    """ Go on with the queue of the last run, and keep it from now on """
+    data = find_datapath()
+    if data and not lasts(os.path.abspath(data)):
+        log.info("To keep the queue when the container is replaced, add -v tinysonos:%s to the docker run command." % data)
+    controller.restore(queue_memory.load(), queue_memory, may_play=same_zone)
+    queue_memory.start()
 
 # Threads
 
@@ -1357,9 +1368,10 @@ if __name__ == "__main__":
     # try to load metabase
     load_db()
 
-    # start threads
-    apiServer.start()
+    # start threads. The queue comes before anyone can ask for it, or add to it.
     mediaServer.start()
+    restore_queue()
+    apiServer.start()
 
     log.info(" - API Endpoint on http://%s:%d" % (MEDIAHOST, APIPORT))
     log.info(" - Media Endpoint on http://%s:%d" % (MEDIAHOST, MEDIAPORT))
@@ -1370,6 +1382,7 @@ if __name__ == "__main__":
             time.sleep(2)
     except (KeyboardInterrupt, SystemExit):
         running = False
+        queue_memory.stop()
         # Close down threads
         requests.get("http://%s:%d/stopthread" % (MEDIAHOST, APIPORT))
         requests.get("http://%s:%d/stopthread" % (MEDIAHOST, MEDIAPORT))
