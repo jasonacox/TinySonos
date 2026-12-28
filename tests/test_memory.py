@@ -46,14 +46,14 @@ class House:
     def memory(self):
         return QueueMemory(lambda: str(self.folder), lambda: self.media, lambda: (self.boot, self.now))
 
-    def start(self, may_play=True, missing=(), settled=True):
+    def start(self, missing=False, settled=True):
         controller = PlaybackController(self.sonos, {}, {}, '10.0.0.1', 54000, str(self.folder))
         controller.POLL_INTERVAL = 0.02
         controller.GO_ON_RETRY = 0.05
         controller.start()
         memory = self.memory()
         memory.INTERVAL = 0.05
-        controller.restore(memory.load(), memory, may_play, missing)
+        controller.restore(memory.load(), memory, missing)
         memory.start()
         self.running.append((controller, memory))
         wait_for(lambda: controller.stats['commands_processed'] == 1)
@@ -135,7 +135,9 @@ def test_music_does_not_start_by_itself(house, change):
     house.kill(seconds={'long ago': 601, 'clock went back': -30}.get(change, 20))
     if change == 'computer started again':
         house.boot = 'boot 2'
-    after = house.start(may_play=change != 'other room')
+    if change == 'other room':      # Someone moved the speaker to another group
+        house.sonos.uid = 'living room'
+    after = house.start()
     time.sleep(0.1)
     assert titles(after) == ['a', 'b', 'c'] and after.state == 'PAUSED'
     assert house.commands() == []
@@ -315,16 +317,16 @@ def test_room_answers_later(house):
     kitchen, bath = house.sonos, MockSonos('10.0.0.2', song_duration=None)
     bath.uid = 'bath'
     house.sonos = bath
-    after = house.start(missing=['test_uid', 'other'], settled=False)
+    after = house.start(missing=True, settled=False)
     time.sleep(0.15)
-    assert after.state == 'PAUSED' and not bath.get_call_count('play_uri') and after.misses_zone()
-    assert house.memory().load().zone == ['test_uid', 'other']      # Still, for the next run
+    assert after.state == 'PAUSED' and not bath.get_call_count('play_uri') and after.looks_for_zone()
+    assert house.memory().load().zone == ['test_uid']       # Still, for the next run
     changed = []
     after.on_zone_changed = changed.append
-    after.zone_found(kitchen, True)
+    after.zone_found(kitchen)
     wait_for(lambda: after.state == 'PLAYING')
     assert after.sonos is kitchen and changed == [kitchen] and ('seek', '0:01:30') in kitchen.call_log
-    assert not after.misses_zone() and not bath.get_call_count('play_uri')
+    assert not after.looks_for_zone() and not bath.get_call_count('play_uri')
     wait_for(lambda: house.memory().load().zone[0] == 'test_uid')
 
 
@@ -334,22 +336,188 @@ def test_someone_picks_another_room_first(house, monkeypatch, choice):
     house.kill()
     kitchen, bath = house.sonos, MockSonos('10.0.0.2', song_duration=None)
     house.sonos = bath
-    after = house.start(missing=['test_uid'], settled=False)
+    after = house.start(missing=True, settled=False)
     monkeypatch.setattr(soco, 'SoCo', lambda ip: bath)
     send(after, *([CommandType.PLAY] if choice == 'play' else [CommandType.SWITCH_ZONE]), **({'zone_ip': '10.0.0.2'} if choice == 'zone' else {}))
-    assert not after.misses_zone()
-    send(after, CommandType._ZONE_FOUND, speaker=kitchen, may_play=True)
+    assert not after.looks_for_zone()
+    send(after, CommandType._ZONE_FOUND, speaker=kitchen)
     assert after.sonos is bath and not kitchen.get_call_count('play_uri')
 
 
 def test_room_that_a_stranger_leads_now_waits(house):
     playing_at(house)
     house.kill()
-    kitchen, house.sonos = house.sonos, MockSonos('10.0.0.2', song_duration=None)
-    after = house.start(missing=['test_uid'], settled=False)
-    send(after, CommandType._ZONE_FOUND, speaker=kitchen, may_play=False)
+    living, house.sonos = MockSonos('10.0.0.3', song_duration=None), MockSonos('10.0.0.2', song_duration=None)
+    living.uid = 'living room'
+    after = house.start(missing=True, settled=False)
+    after.zone_found(living)
+    wait_for(lambda: not after._going_on)
+    assert after.sonos is living and after.state == 'PAUSED' and not living.get_call_count('play_uri')
     time.sleep(0.1)
-    assert after.sonos is kitchen and after.state == 'PAUSED' and not kitchen.get_call_count('play_uri')
+    assert house.memory().load().zone == ['test_uid']       # Nobody chose the other room
+
+
+def test_stranger_takes_the_lead_while_the_music_waits(house):
+    playing_at(house)
+    house.kill()
+    house.sonos.online = False
+    after = house.start(settled=False)
+    living = MockSonos('10.0.0.3', song_duration=None)
+    living.uid = 'living room'
+    after.sonos = living        # As the zone keeper does it
+    wait_for(lambda: not after._going_on)
+    assert after.state == 'PAUSED' and not living.get_call_count('play_uri')
+
+
+@pytest.mark.parametrize('kind, data', [(CommandType.PLAY, {}), (CommandType.PREV, {}), (CommandType.SEEK, {'seconds': 100}),
+                                        (CommandType.SWITCH_ZONE, {'zone_ip': '10.0.0.7'})])
+def test_command_that_does_not_reach_a_speaker_does_not_end_the_waiting(house, monkeypatch, kind, data):
+    playing_at(house)
+    house.kill()
+    house.sonos.online = False
+    after = house.start(settled=False)
+    away = MockSonos('10.0.0.7')
+    away.online = False
+    monkeypatch.setattr(soco, 'SoCo', lambda ip: away)
+    send(after, kind, **data)
+    assert after._going_on and after.looks_for_zone()
+    house.sonos.online = True
+    wait_for(lambda: after.state == 'PLAYING')
+    assert after.sonos is house.sonos
+    assert ('seek', '0:01:40' if kind == CommandType.SEEK else '0:01:30') in house.commands()
+
+
+def test_play_that_fails_halfway_keeps_the_position(house, monkeypatch):
+    before = playing_at(house)
+    send(before, CommandType.PAUSE)
+    house.kill()
+    after = house.start()
+
+    def fail(uri):
+        raise requests.exceptions.ConnectionError()
+    with monkeypatch.context() as patch:
+        patch.setattr(house.sonos, 'play_uri', fail)
+        send(after, CommandType.PLAY)
+        assert after.state == 'PAUSED' and after.looks_for_zone()
+    send(after, CommandType.PLAY)
+    assert house.commands() == [('play_uri', f'{MEDIA}/a.mp3'), ('seek', '0:01:30')]
+
+
+@pytest.mark.parametrize('with_song', [True, False])
+def test_upnp_error_is_no_reason_to_take_over(house, monkeypatch, with_song):
+    playing_at(house)
+    house.kill()
+    if not with_song:
+        file = house.folder / 'queue.json'
+        file.write_text(json.dumps({**json.loads(file.read_text()), 'playing': {}}))
+    house.sonos.current_uri, house.sonos.state = 'spotify:song', 'PLAYING'
+    works, failed = house.sonos.get_current_track_info, []
+
+    def fails_once():
+        if not failed:
+            failed.append(1)
+            raise SoCoUPnPException('Not now', '701', '')
+        return works()
+    monkeypatch.setattr(house.sonos, 'get_current_track_info', fails_once)
+    after = house.start()
+    time.sleep(0.1)
+    assert failed and after.state == ('PAUSED' if with_song else 'STOPPED') and house.commands() == []
+
+
+def test_rest_in_the_buffer_does_not_start_the_music(house):
+    """The computer was started again quickly, and the speaker still plays"""
+    playing_at(house)
+    house.kill()
+    house.boot, house.sonos.state = 'boot 2', 'PLAYING'
+    after = house.start()
+    time.sleep(0.15)
+    assert after.state == 'PAUSED'
+    house.sonos.state = 'STOPPED'       # The buffer is empty
+    time.sleep(0.3)
+    assert after.state == 'PAUSED' and titles(after) == ['a', 'b', 'c'] and house.commands() == []
+    house.sonos.state = 'PLAYING'       # Someone starts it on the speaker
+    wait_for(lambda: after.state == 'PLAYING')
+    assert not after.looks_for_zone()
+
+
+def test_late_answer_to_a_pause(house):
+    playing_at(house)
+    house.kill()
+    house.boot = 'boot 2'
+    after, states = house.start(), []
+    time.sleep(0.1)     # The monitor saw that it does not play
+    after.on_state_changed = lambda data: states.append(data['state'])
+    house.sonos.pause = lambda: None        # Takes a moment
+    house.sonos.state = 'PLAYING'
+    after._epoch += 2
+    send(after, CommandType.PAUSE)
+    time.sleep(0.1)
+    house.sonos.state = 'PAUSED_PLAYBACK'
+    time.sleep(0.1)
+    assert 'PLAYING' not in states
+
+
+def test_stop_after_a_restart_goes_back_to_the_start(house):
+    before = playing_at(house)
+    send(before, CommandType.PAUSE)
+    house.kill()
+    after = house.start()
+    send(after, CommandType.STOP)
+    send(after, CommandType.PLAY)
+    assert house.commands() == [('stop',), ('play_uri', f'{MEDIA}/a.mp3')]
+
+
+def test_next_while_the_music_waits(house):
+    playing_at(house)
+    house.kill()
+    house.sonos.online = False
+    after = house.start(settled=False)
+    send(after, CommandType.NEXT)
+    assert after.state == 'PLAYING' and not after._going_on and after._resume_at is None
+    house.sonos.online = True
+    wait_for(lambda: after.playing.get('title') == 'b')
+    assert house.commands()[-1] == ('play_uri', f'{MEDIA}/b.mp3')       # From its start
+
+
+def test_tries_again_with_a_pause_between(house, monkeypatch):
+    playing_at(house)
+    house.kill()
+    house.sonos.online = False
+    after = house.start(settled=False)
+    after.GO_ON_RETRY, tries = 60, []
+    time.sleep(0.15)
+    monkeypatch.setattr(after, '_may_go_on', lambda position: tries.append(1))
+    time.sleep(0.3)
+    assert not tries
+
+
+def test_missing_room_is_the_one_in_use(house):
+    """It started to answer just after TinySonos looked for it"""
+    playing_at(house)
+    house.kill()
+    after = house.start(missing=True, settled=False)
+    after.zone_found(house.sonos)
+    wait_for(lambda: after.state == 'PLAYING')
+
+
+def test_part_of_the_room_and_then_the_rest(house):
+    playing_at(house)
+    house.kill()
+    kitchen, bath, other = house.sonos, MockSonos('10.0.0.2', song_duration=None), MockSonos('10.0.0.3', song_duration=None)
+    bath.uid, house.sonos, house.boot = 'bath', other, 'boot 2'
+    file = house.folder / 'playback.json'
+    file.write_text(json.dumps({**json.loads(file.read_text()), 'zone': ['test_uid', 'bath']}))
+    after = house.start(missing=True, settled=False)
+    epoch, after._keeper.members = after._epoch, {'other': other}
+    after.zone_found(bath)
+    wait_for(lambda: after.sonos is bath)
+    assert after._epoch == epoch + 2 and 'other' not in after._keeper.members       # Nothing from the other room counts
+    time.sleep(0.15)
+    assert house.memory().load().zone == ['test_uid', 'bath']       # The whole room, for the next run
+    after.zone_found(kitchen)
+    wait_for(lambda: after.sonos is kitchen)
+    send(after, CommandType.PLAY)
+    assert kitchen.get_call_count('play_uri') == 1
 
 
 @pytest.mark.parametrize('repeat', [False, True])
@@ -373,6 +541,24 @@ def test_other_address_while_the_speaker_has_the_song(house, state, expected):
     assert house.start().state == expected
 
 
+def test_stopped_speaker_with_the_next_song(house):
+    """It says nothing about where the last run was"""
+    playing_at(house)
+    house.kill()
+    house.sonos.current_uri = f'{MEDIA}/b.mp3'
+    assert titles(house.start()) == ['a', 'b', 'c']
+
+
+def test_pages_hear_that_the_music_goes_on(house):
+    playing_at(house)
+    house.kill()
+    house.sonos.online = False
+    after, states = house.start(settled=False), []
+    after.on_state_changed = lambda data: states.append(data['state'])
+    house.sonos.online = True
+    wait_for(lambda: states == ['PLAYING'])
+
+
 def test_pages_hear_of_the_restored_queue(house):
     playing_at(house)
     house.kill()
@@ -382,7 +568,7 @@ def test_pages_hear_of_the_restored_queue(house):
     controller.on_queue_changed = lambda data: heard.update(queue=data['queuedepth'])
     controller.on_state_changed = lambda data: heard.update(state=data['state'])
     controller.running, before = True, controller._epoch
-    controller._handle_restore({'remembered': memory.load(), 'memory': memory, 'may_play': False, 'missing': ()})
+    controller._handle_restore({'remembered': memory.load(), 'memory': memory, 'missing': False})
     assert heard == {'track': 'a', 'queue': 2, 'state': 'PAUSED'}
     assert controller._epoch == before + 2      # What the monitor saw before does not count
 
@@ -392,7 +578,7 @@ def test_new_ids_are_higher_than_restored_ones(house):
     high = int(time.time() * 1000) + 10**9
     controller = PlaybackController(house.sonos, {}, {}, '10.0.0.1', 54000, str(house.folder))
     controller._handle_restore({'remembered': Remembered(queue=[dict(songs('a')[0], qid=high)]),
-                                'memory': house.memory(), 'may_play': False, 'missing': ()})
+                                'memory': house.memory(), 'missing': False})
     controller._handle_add_song(songs('b')[0])
     assert [song['qid'] for song in controller.musicqueue] == [high, high + 1]
 
@@ -400,12 +586,12 @@ def test_new_ids_are_higher_than_restored_ones(house):
 @pytest.mark.parametrize('state, away', [('PLAYING', 20), ('PLAYING', 601), ('STOPPED', 20)])
 def test_queue_without_a_song(house, state, away):
     """For example while it waits for the media server"""
-    found = Remembered(queue=[dict(song, qid=n) for n, song in enumerate(songs('a', 'b'))], state=state, clock=('boot 1', house.now - away))
+    found = Remembered(queue=[dict(song, qid=n) for n, song in enumerate(songs('a', 'b'))], state=state, clock=('boot 1', house.now - away), zone=['test_uid'])
     controller = PlaybackController(house.sonos, {}, {}, '10.0.0.1', 54000, str(house.folder))
     controller.POLL_INTERVAL = 0.02
     controller.start()
     house.running.append((controller, house.memory()))
-    controller.restore(found, house.memory(), True)
+    controller.restore(found, house.memory(), False)
     if state == 'PLAYING' and away < 600:
         wait_for(lambda: titles(controller) == ['a', 'b'])
     else:
@@ -620,7 +806,7 @@ def test_unknown_start_of_the_computer(house):
     assert after.state == 'PAUSED' and titles(after) == ['a', 'b', 'c'] and house.commands() == []
 
 
-@pytest.mark.parametrize('room', ['answers', 'answers later', 'is led by a stranger', 'is not needed any more'])
+@pytest.mark.parametrize('room', ['answers', 'answers later', 'is led by a stranger', 'is not needed any more', 'answers in parts', 'answers without its leader'])
 def test_server_goes_on_in_the_same_room(house, monkeypatch, caplog, room):
     playing_at(house)
     house.kill()
@@ -629,14 +815,27 @@ def test_server_goes_on_in_the_same_room(house, monkeypatch, caplog, room):
     file = house.folder / 'playback.json'
     content = json.loads(file.read_text())
     content['boot'], content['at'] = boot_clock()
+    if room in ('answers in parts', 'answers without its leader'):
+        content['zone'], content['state'] = ['test_uid', 'bath'], 'PAUSED'
     file.write_text(json.dumps(content))
     monkeypatch.setenv('DATAPATH', str(house.folder))
     monkeypatch.setenv('MEDIAPATH', str(house.folder))
     monkeypatch.setenv('MEDIAHOST', '10.0.0.9')
     monkeypatch.setenv('TINYSONOS_CONTAINER', '1')
-    monkeypatch.setattr('src.discovery.find_zone', lambda uids: asked.append(uids) or (
-        bath if room == 'is led by a stranger' else house.sonos if room == 'answers' or len(asked) > 1 else None))
-    monkeypatch.setattr('src.discovery.find_coordinator', lambda: bath)
+    if room == 'is led by a stranger':
+        bath.group.members = [bath, house.sonos]
+
+    def find(uids):
+        asked.append(uids)
+        if room == 'answers later' and len(asked) == 2:
+            raise OSError('Network is unreachable')
+        return {'answers': [house.sonos], 'is led by a stranger': [bath], 'answers in parts': [None, bath, bath, house.sonos],
+                'answers without its leader': [bath, house.sonos],
+                }.get(room, [None, None, None, house.sonos])[len(asked) - 1]
+    monkeypatch.setattr('src.discovery.find_zone', find)
+    other = MockSonos('10.0.0.3', song_duration=None) if room == 'answers in parts' else bath
+    other.uid = 'other' if room == 'answers in parts' else bath.uid
+    monkeypatch.setattr('src.discovery.find_coordinator', lambda: other)
     monkeypatch.setattr(soco, 'SoCo', lambda ip: bath)
     monkeypatch.delitem(sys.modules, 'server', raising=False)
     import server
@@ -649,17 +848,31 @@ def test_server_goes_on_in_the_same_room(house, monkeypatch, caplog, room):
             server.adapter.enqueue_play()
     house.running.append((server.controller, server.queue_memory))
     wait_for(lambda: server.controller.stats['commands_processed'] >= 1)
-    if room != 'is led by a stranger':
+    if room == 'answers in parts':
+        assert server.controller.sonos is other
+        wait_for(lambda: server.controller.sonos is bath)
+        epoch = server.controller._epoch
+        wait_for(lambda: len(asked) == 3)
+        time.sleep(0.05)
+        assert server.controller._epoch == epoch        # Nothing new
+        wait_for(lambda: server.controller.sonos is house.sonos)
+    elif room == 'answers without its leader':
+        wait_for(lambda: server.controller.sonos is house.sonos)
+    elif room != 'is led by a stranger':
         wait_for(lambda: server.controller.state == 'PLAYING')
     else:
         time.sleep(0.2)
     assert server.zone == server.controller.sonos.ip_address
     sys.modules.pop('server', None)
+    if room in ('answers in parts', 'answers without its leader'):     # The bath first, and then the kitchen that led it
+        time.sleep(0.3)     # Looks no further
+        assert len(asked) == (4 if room == 'answers in parts' else 2) and server.controller.state == 'PAUSED'
+        return
     if room == 'is not needed any more':
         time.sleep(0.4)
         assert len(asked) == 1 and bath.get_call_count('play_uri') == 1 and server.controller.sonos is bath
         return
-    assert asked == [['test_uid']] * (2 if room == 'answers later' else 1)
+    assert asked == [['test_uid']] * (4 if room == 'answers later' else 1)
     assert titles(server.controller) == ['a', 'b', 'c']
     assert server.controller.state == ('PAUSED' if room == 'is led by a stranger' else 'PLAYING')
     assert house.sonos.was_called_with('play_uri', 'http://10.0.0.9:54000/a.mp3') == (room != 'is led by a stranger')

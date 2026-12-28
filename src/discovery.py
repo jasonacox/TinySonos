@@ -37,7 +37,8 @@ def find_coordinator(discover: Callable = soco.discover) -> Optional[object]:
 def find_zone(uids: Iterable[str], discover: Callable = soco.discover) -> Optional[object]:
     """
     Return the coordinator of the group that has these speakers now, or None
-    if none answers. A group led by one of them comes before one of a stranger.
+    if none answers. A group led by one of them comes before one of a stranger,
+    and otherwise the first speaker counts most.
     """
     uids = list(uids)
     speakers = {speaker.uid: speaker for speaker in discover_speakers(discover)} if uids else {}

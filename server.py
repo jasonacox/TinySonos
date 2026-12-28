@@ -193,7 +193,6 @@ queue_memory = QueueMemory(find_datapath, lambda: "http://%s:%d" % (MEDIAHOST, M
 last_zone = queue_memory.load().zone
 sonos = find_zone(last_zone)
 zone_missing = bool(last_zone) and sonos is None
-same_zone = sonos is not None and sonos.uid in last_zone    # Not led by a speaker of another room
 sonos = sonos or find_coordinator()
 if sonos is None:
     log.error("No Sonos speakers found on the network - is a speaker powered on "
@@ -1300,25 +1299,32 @@ def restore_queue():
     data = find_datapath()
     if data and not lasts(os.path.abspath(data)):
         log.info("To keep the queue when the container is replaced, add -v tinysonos:%s to the docker run command." % data)
-    controller.restore(queue_memory.load(), queue_memory, may_play=same_zone or zone_missing,
-                       missing=last_zone if zone_missing else ())
+    controller.restore(queue_memory.load(), queue_memory, missing=zone_missing)
     queue_memory.start()
-    if zone_missing:
-        log.info("The speakers of the last run do not answer yet, looking for them")
+    if last_zone and not has_leader(sonos):
+        log.info("Not all speakers of the last run answer yet, looking for them")
         threading.Thread(target=look_for_zone, name="LookForZone", daemon=True).start()
 
+def has_leader(speaker):
+    """ True if the speaker that led the room in the last run is in this group """
+    return any(member.uid == last_zone[0] for member in speaker.group.members)
+
 def look_for_zone(patience=600, interval=15):
-    """ Return to the room of the last run if its speakers start later than TinySonos, e.g. after a power cut """
+    """
+    Return to the room of the last run if its speakers start later than
+    TinySonos, e.g. after a power cut. Any of them will do at first.
+    """
     until = time.monotonic() + patience
     while time.monotonic() < until:
         time.sleep(interval)
-        if not controller.misses_zone():
-            return      # Music plays in another room
+        if not controller.looks_for_zone():
+            return
         try:
             found = find_zone(last_zone)
             if found:
-                controller.zone_found(found, may_play=found.uid in last_zone)
-                return
+                controller.zone_found(found)
+                if has_leader(found):
+                    return
         except Exception as e:
             log.debug(f"Error looking for the speakers of the last run: {e}")
 
