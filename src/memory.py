@@ -7,9 +7,12 @@ not hold up the music. There are two files. The queue is only written when it
 changes. What is needed to go on is small, and written every few seconds as well.
 """
 
+import functools
 import json
 import logging
 import os
+import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -23,17 +26,30 @@ VERSION = 1
 STATES = ('PLAYING', 'PAUSED', 'STOPPED')
 
 
-def boot_clock() -> Tuple[str, float]:
-    """
-    Returns (id, seconds) of a clock that nobody sets. The time of day is no
-    help after a power cut: small computers do not know it when they start.
-    The id is another one after the computer was started again.
-    """
+Clock = Tuple[str, float]
+
+
+@functools.lru_cache(maxsize=None)
+def _boot_id() -> str:
+    """Another text after every start of the computer, or an empty one if that is not known"""
     try:
+        if sys.platform == 'darwin':
+            return subprocess.run(['/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid'], capture_output=True,
+                                  text=True, timeout=5, check=True).stdout.strip()
         with open('/proc/sys/kernel/random/boot_id', encoding='ascii') as f:
-            return f.read().strip(), time.clock_gettime(time.CLOCK_BOOTTIME)
-    except (OSError, AttributeError):
-        return '', time.time()      # Not Linux
+            return f.read().strip()
+    except (OSError, subprocess.SubprocessError):
+        return ''
+
+
+def boot_clock() -> Clock:
+    """
+    Returns (id of this start of the computer, seconds). The time of day alone
+    is no help after a power cut: small computers do not know it when they start.
+    """
+    if hasattr(time, 'CLOCK_BOOTTIME'):
+        return _boot_id(), time.clock_gettime(time.CLOCK_BOOTTIME)      # Nobody sets this one
+    return _boot_id(), time.time()
 
 
 @dataclass
@@ -46,7 +62,7 @@ class Remembered:
     shuffle: bool = False
     position: str = ''      # In the current song, H:MM:SS
     zone: List[str] = field(default_factory=list)       # uids of its speakers, the leading one first
-    recent: bool = False    # It was there a moment ago, and the computer was not started again
+    clock: Clock = ('', 0.0)    # When music was playing last, see time_left()
 
 
 class QueueMemory:
@@ -57,7 +73,7 @@ class QueueMemory:
     RECENT = 600.0      # Seconds until music does not go on by itself any more
 
     def __init__(self, folder: Callable[[], Optional[str]], media: Callable[[], str],
-                 clock: Callable[[], Tuple[str, float]] = boot_clock):
+                 clock: Callable[[], Clock] = boot_clock):
         """
         Args:
             folder: Returns the folder to write to, or None
@@ -72,7 +88,7 @@ class QueueMemory:
         self._thread: Optional[threading.Thread] = None
         # Set by the controller thread, with the lock
         self._songs: Optional[Tuple[Dict, List[Dict]]] = None      # (playing, queue)
-        self._playback: Optional[Tuple] = None      # (state, repeat, shuffle, speaker, uids of the zone)
+        self._playback: Optional[Tuple] = None      # (state, repeat, shuffle, speaker, uids of the zone, clock, epoch)
         self._position = ''
         # Only for the thread that writes
         self._written: Dict[str, object] = {}
@@ -113,11 +129,16 @@ class QueueMemory:
                 found.state = playback['state']
         if found.playing and playback.get('qid') == found.playing['qid'] and isinstance(playback.get('position'), str):
             found.position = playback['position']
-        boot, now = self._clock()
-        at = playback.get('at')
-        found.recent = (playback.get('boot') == boot and isinstance(at, (int, float))
-                        and 0 <= now - at <= self.RECENT)
+        if isinstance(playback.get('boot'), str) and type(playback.get('at')) in (int, float):
+            found.clock = (playback['boot'], playback['at'])
         return found
+
+    def time_left(self, clock: Clock) -> float:
+        """Seconds until music that played at this time does not go on by itself any more, or 0"""
+        boot, now = self._clock()
+        away = now - clock[1]
+        # Never after the computer was started again, or if that is not known
+        return self.RECENT - away if boot and boot == clock[0] and 0 <= away <= self.RECENT else 0
 
     def _read(self, name: str) -> Dict:
         folder = self._folder()
@@ -132,7 +153,11 @@ class QueueMemory:
         except FileNotFoundError:
             pass
         except (OSError, ValueError, RecursionError) as e:
-            log.warning(f"The queue of the last run is not complete, {name}: {type(e).__name__} {e}")
+            log.warning(f"The queue of the last run can not be used, keeping it as {name}.bad: {type(e).__name__} {e}")
+            try:
+                os.replace(os.path.join(folder, name), os.path.join(folder, name + '.bad'))
+            except OSError as problem:
+                log.warning(f"{name} could not be kept: {problem}")
         return {}
 
     # ========================================================================
@@ -153,12 +178,17 @@ class QueueMemory:
             self._thread.join(timeout=5)
 
     def note(self, playing: Dict, queue: List[Dict], state: str, repeat: bool, shuffle: bool,
-             position: str, speaker, zone: Tuple[str, ...]):
+             position: str, speaker, zone: Tuple[str, ...], clock: Optional[Clock] = None, epoch: int = 0):
         """
         Called all the time with what is true now, so it has to be quick. Songs
         in the queue are never changed, only replaced, which makes comparing cheap.
+
+        Args:
+            speaker: Leads the zone. None if zone names all speakers.
+            clock: When music was playing last, if that is not now
+            epoch: Another number after every playback command, so that a jump in the song is saved at once
         """
-        songs, playback = self._songs, (state, repeat, shuffle, speaker, zone)
+        songs, playback = self._songs, (state, repeat, shuffle, speaker, zone, clock, epoch)
         same_songs = songs is not None and songs[0] is playing and songs[1] == queue
         if same_songs and playback == self._playback:
             self._position = position       # Written with the next save
@@ -185,7 +215,7 @@ class QueueMemory:
     def _save(self, songs: Tuple[Dict, List[Dict]], playback: Tuple, position: str):
         """Write what is different from the files"""
         playing, queue = songs
-        state, repeat, shuffle, speaker, zone = playback
+        state, repeat, shuffle, speaker, zone, clock, _ = playback
         try:
             folder = self._folder()
             if folder is None:
@@ -198,14 +228,15 @@ class QueueMemory:
             content = {'state': state, 'repeat': repeat, 'shuffle': shuffle, 'qid': playing.get('qid'),
                        'position': position, 'zone': ([leader] if leader else []) + [uid for uid in zone if uid != leader]}
             if state == 'PLAYING':
-                content['boot'], content['at'] = self._clock()
+                content['boot'], content['at'] = clock or self._clock()
             if self._written.get(self.PLAYBACK_FILE) != content:
                 self._write(folder, self.PLAYBACK_FILE, content)
                 self._written[self.PLAYBACK_FILE] = content
             self._failed = False
         except Exception as e:      # A full disk must not end this thread
             if not self._failed:
-                log.error(f"The queue could not be saved, trying again: {type(e).__name__} {e}")
+                hint = " Another user may have written it: check --user." if isinstance(e, PermissionError) else ""
+                log.error(f"The queue could not be saved, trying again: {type(e).__name__} {e}.{hint}")
             self._failed = True
 
     @staticmethod
@@ -214,6 +245,8 @@ class QueueMemory:
 
     def _uid(self, speaker) -> Optional[str]:
         """The uid of a speaker, which SoCo may have to ask it for"""
+        if speaker is None:
+            return None
         if self._leader[0] is not speaker:
             try:
                 self._leader = (speaker, speaker.uid)

@@ -19,8 +19,8 @@ Ideas in rough order. Suggestions and pull requests are welcome.
 
 ### ✨ New
 - **The queue stays** when TinySonos is restarted or updated, with the current song, repeat and shuffle. Pages that are open just go on.
-- **The music goes on where it was** if TinySonos was away for less than 10 minutes. It stays quiet if you had paused it, if someone uses the speakers for something else, or if the computer itself was restarted, so that a power cut does not start music at night. Press Play to go on.
-- **The same room**: TinySonos comes back in the room where it was. Before, it took the first speaker that answered.
+- **The music goes on where it was** if TinySonos was away for less than 10 minutes. It stays quiet if you had paused it, if the speakers play something else, or if the computer itself was restarted, so that a power cut does not start music at night. Press Play to go on. On Windows, it always waits for Play.
+- **The same room**: TinySonos comes back in the room where it was. If those speakers start later, it looks for them for 10 minutes. Before, it took the first speaker that answered.
 
 With Docker, this needs `-v tinysonos:/data`, as playlists do. The update to this version still clears the queue one last time.
 

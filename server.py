@@ -96,7 +96,7 @@ def find_datapath():
             pass
     if not find_datapath.warned:
         find_datapath.warned = True
-        log.warning("No folder to write to, set DATAPATH. Until then, every start reads the whole music folder.")
+        log.warning("No folder to write to, set DATAPATH. Until then, every start reads the whole music folder, and the queue is lost.")
     return None
 
 find_datapath.warned = False
@@ -190,8 +190,10 @@ from src.memory import QueueMemory
 from src.zone import reachable as speaker_reachable
 queue_memory = QueueMemory(find_datapath, lambda: "http://%s:%d" % (MEDIAHOST, MEDIAPORT))
 # The room where the music was before a restart, or else the first one that answers
-sonos = find_zone(queue_memory.load().zone)
-same_zone = sonos is not None
+last_zone = queue_memory.load().zone
+sonos = find_zone(last_zone)
+zone_missing = bool(last_zone) and sonos is None
+same_zone = sonos is not None and sonos.uid in last_zone    # Not led by a speaker of another room
 sonos = sonos or find_coordinator()
 if sonos is None:
     log.error("No Sonos speakers found on the network - is a speaker powered on "
@@ -1298,8 +1300,27 @@ def restore_queue():
     data = find_datapath()
     if data and not lasts(os.path.abspath(data)):
         log.info("To keep the queue when the container is replaced, add -v tinysonos:%s to the docker run command." % data)
-    controller.restore(queue_memory.load(), queue_memory, may_play=same_zone)
+    controller.restore(queue_memory.load(), queue_memory, may_play=same_zone or zone_missing,
+                       missing=last_zone if zone_missing else ())
     queue_memory.start()
+    if zone_missing:
+        log.info("The speakers of the last run do not answer yet, looking for them")
+        threading.Thread(target=look_for_zone, name="LookForZone", daemon=True).start()
+
+def look_for_zone(patience=600, interval=15):
+    """ Return to the room of the last run if its speakers start later than TinySonos, e.g. after a power cut """
+    until = time.monotonic() + patience
+    while time.monotonic() < until:
+        time.sleep(interval)
+        if not controller.misses_zone():
+            return      # Music plays in another room
+        try:
+            found = find_zone(last_zone)
+            if found:
+                controller.zone_found(found, may_play=found.uid in last_zone)
+                return
+        except Exception as e:
+            log.debug(f"Error looking for the speakers of the last run: {e}")
 
 # Threads
 

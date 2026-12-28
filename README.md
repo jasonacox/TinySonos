@@ -134,8 +134,9 @@ python3 server.py
 
 | Problem | Try this |
 |---------|----------|
-| The music does not go on after a restart | The queue is there, press Play. Music only goes on by itself within 10 minutes, in the same room, and if nobody uses the speakers. It never does after the computer itself was restarted, so that a power cut does not start music at night. |
+| The music does not go on after a restart | The queue is there, press Play. Music only goes on by itself within 10 minutes, in the same room, and if the speakers are not paused and play nothing else. It never does after the computer itself was restarted, so that a power cut does not start music at night. On Windows, it always waits for Play. |
 | The queue is empty after an update | With Docker, add `-v tinysonos:/data`. |
+| An old queue comes back after every restart | Look at `docker logs tinysonos`. If the queue could not be saved, its files may belong to another user, for example if `--user` was added later. Remove `queue.json` and `playback.json` from the `tinysonos` volume: `docker exec -u 0 tinysonos rm /data/queue.json /data/playback.json`. |
 | The page does not open | Look at `docker logs tinysonos`. TinySonos needs at least one speaker to start. If the log says `No Sonos speakers found`, put the computer on the same network as the speakers. With Docker, use `--network host` on Linux. |
 | Songs are queued but nothing plays | Look at `docker logs tinysonos`. If Sonos cannot get the music, allow port 54000 in the firewall, or set `MEDIAHOST` to this computer's address. |
 | Every song of a playlist is skipped | The paths do not match. Check `DROPPREFIX`. |

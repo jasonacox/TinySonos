@@ -21,22 +21,26 @@ def discover_speakers(discover: Callable = soco.discover) -> List:
     return list(found) if found else []
 
 
+def _coordinator(speaker) -> Optional[object]:
+    """The speaker that leads the group of this one, or None: SoCo does not always know it."""
+    return speaker.group.coordinator if speaker.group else None
+
+
 def find_coordinator(discover: Callable = soco.discover) -> Optional[object]:
-    """Return the group coordinator of the first discovered speaker, or None."""
-    speakers = discover_speakers(discover)
-    if not speakers:
+    """Return the group coordinator of the first discovered speaker that has one, or None."""
+    coordinator = next(filter(None, map(_coordinator, discover_speakers(discover))), None)
+    if coordinator is None:
         log.warning("No Sonos speakers found on the network")
-        return None
-    return speakers[0].group.coordinator
+    return coordinator
 
 
 def find_zone(uids: Iterable[str], discover: Callable = soco.discover) -> Optional[object]:
-    """Return the coordinator of the group with the first of these speakers whose coordinator answers, or None."""
+    """
+    Return the coordinator of the group that has these speakers now, or None
+    if none answers. A group led by one of them comes before one of a stranger.
+    """
     uids = list(uids)
     speakers = {speaker.uid: speaker for speaker in discover_speakers(discover)} if uids else {}
-    for uid in uids:
-        if uid in speakers:
-            coordinator = speakers[uid].group.coordinator
-            if zone.reachable(coordinator):
-                return coordinator
-    return None
+    found = list(filter(None, (_coordinator(speakers[uid]) for uid in uids if uid in speakers)))
+    found.sort(key=lambda coordinator: coordinator.uid not in uids)     # Keeps the order otherwise
+    return next(filter(zone.reachable, found), None)
