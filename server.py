@@ -53,7 +53,7 @@ from src.playlists import Playlists, PlaylistError, find_m3u, list_m3u, read_m3u
 from src.search import SongIndex
 from src.uploads import MAX_SONG, RESERVE, Uploads
 
-BUILD = "0.7.0"  # Add music in the page
+BUILD = "0.8.0"  # The queue stays after a restart
 
 # Defaults
 APIPORT = 8001
@@ -96,7 +96,7 @@ def find_datapath():
             pass
     if not find_datapath.warned:
         find_datapath.warned = True
-        log.warning("No folder to write to, set DATAPATH. Until then, every start reads the whole music folder.")
+        log.warning("No folder to write to, set DATAPATH. Until then, every start reads the whole music folder, and the queue is lost.")
     return None
 
 find_datapath.warned = False
@@ -185,9 +185,15 @@ sse_state = {
 }
 
 # Set up Sonos
-from src.discovery import discover_speakers, find_coordinator
+from src.discovery import discover_speakers, find_coordinator, find_zone
+from src.memory import QueueMemory
 from src.zone import reachable as speaker_reachable
-sonos = find_coordinator()
+queue_memory = QueueMemory(find_datapath, lambda: "http://%s:%d" % (MEDIAHOST, MEDIAPORT))
+# The room where the music was before a restart, or else the first one that answers
+last_zone = queue_memory.load().zone
+sonos = find_zone(last_zone)
+zone_missing = bool(last_zone) and sonos is None
+sonos = sonos or find_coordinator()
 if sonos is None:
     log.error("No Sonos speakers found on the network - is a speaker powered on "
               "and on the same subnet as TinySonos?")
@@ -1288,7 +1294,44 @@ class apihandler(BaseHTTPRequestHandler):
             log.debug("Error sending payload: {}".format(e))
             pass
         
-# Threads
+def restore_queue():
+    """ Go on with the queue of the last run, and keep it from now on """
+    data = find_datapath()
+    if data and not lasts(os.path.abspath(data)):
+        log.info("To keep the queue when the container is replaced, add -v tinysonos:%s to the docker run command." % data)
+    controller.restore(queue_memory.load(), queue_memory, missing=zone_missing)
+    queue_memory.start()
+    if last_zone:
+        threading.Thread(target=look_for_zone, name="LookForZone", daemon=True).start()
+
+def has_leader(speaker):
+    """ True if the speaker that led the room in the last run is in this group """
+    return any(member.uid == last_zone[0] for member in speaker.group.members)
+
+def look_for_zone(patience=600, interval=15):
+    """
+    Return to the room of the last run if its speakers start later than
+    TinySonos, e.g. after a power cut. Any of them will do at first.
+    """
+    try:    # In this thread, because it can ask the speaker, and the page must not wait for that
+        if not zone_missing and has_leader(sonos):
+            return
+    except Exception as e:
+        log.debug(f"Error looking at the speakers of the last run: {e}")
+    log.info("Not all speakers of the last run answer yet, looking for them")
+    until = time.monotonic() + patience
+    while time.monotonic() < until:
+        time.sleep(interval)
+        if not controller.looks_for_zone():
+            return
+        try:
+            found = find_zone(last_zone)
+            if found:
+                controller.zone_found(found)
+                if has_leader(found):
+                    return
+        except Exception as e:
+            log.debug(f"Error looking for the speakers of the last run: {e}")
 
 # Threads
 
@@ -1357,9 +1400,10 @@ if __name__ == "__main__":
     # try to load metabase
     load_db()
 
-    # start threads
-    apiServer.start()
+    # start threads. The queue comes before anyone can ask for it, or add to it.
     mediaServer.start()
+    restore_queue()
+    apiServer.start()
 
     log.info(" - API Endpoint on http://%s:%d" % (MEDIAHOST, APIPORT))
     log.info(" - Media Endpoint on http://%s:%d" % (MEDIAHOST, MEDIAPORT))
@@ -1370,6 +1414,7 @@ if __name__ == "__main__":
             time.sleep(2)
     except (KeyboardInterrupt, SystemExit):
         running = False
+        queue_memory.stop()
         # Close down threads
         requests.get("http://%s:%d/stopthread" % (MEDIAHOST, APIPORT))
         requests.get("http://%s:%d/stopthread" % (MEDIAHOST, MEDIAPORT))

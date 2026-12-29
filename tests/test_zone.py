@@ -8,8 +8,9 @@ import pytest
 import requests
 from soco.exceptions import SoCoSlaveException
 
-from src.commands import CommandType
+from src.commands import CommandType, create_command
 from src.controller import PlaybackController
+from src.memory import QueueMemory, Remembered
 from src.zone import ZoneKeeper
 from tests.mock_sonos import MockSonos
 from tests.test_monitor import POLL, play, queued, send, title, wait_for
@@ -438,3 +439,114 @@ def test_speaker_returns_with_a_new_address(keeper, house):
     again = Speaker('b', a.groups)
     again.groups.append(Group(again, [again]))
     assert keeper.check(lambda: a, plays_ours).join == [again]
+
+
+@pytest.fixture
+def restarted(house, tmp_path):
+    """Starts TinySonos again after music played on a, b and c"""
+    running = []
+
+    def start(speaker, playing=True):
+        ctrl = PlaybackController(speaker, {}, {}, "test", 1, "/test")
+        ctrl.POLL_INTERVAL, ctrl.ZONE_INTERVAL, ctrl.GO_ON_RETRY = POLL, POLL * 10, POLL
+        memory = QueueMemory(lambda: str(tmp_path), lambda: 'http://test:1', lambda: ('this one', 2.0))
+        song = {'title': 'A', 'path': 'http://test:1/a.mp3', 'qid': 1}
+        found = Remembered(playing=song if playing else {}, queue=[dict(song, title='B', path='http://test:1/b.mp3', qid=2)],
+                           state='PLAYING' if playing else 'STOPPED', position='0:01:00', zone=['a', 'b', 'c'],
+                           clock=('this one', 1.0))
+        ctrl.start()
+        running.append(ctrl)
+        ctrl.restore(found, memory, False)
+        return ctrl
+    yield start
+    for ctrl in running:
+        ctrl.stop()
+        ctrl.monitor_thread.join(timeout=5)
+        ctrl.zone_thread.join(timeout=5)
+
+
+def away(speaker):
+    speaker.leave()
+    speaker.groups.append(Group(speaker, [speaker]))
+    speaker.online = False
+
+
+@pytest.mark.parametrize('name, listed', [('a', True), ('b', True), ('b', False)])
+def test_speaker_that_was_away_during_a_restart_returns(restarted, house, name, listed):
+    """Also the one that led the zone, and one that the others do not know any more"""
+    gone = house['abc'.index(name)]
+    away(gone)
+    if not listed:
+        gone.groups.remove(gone.group)
+    leader = house[0].group.coordinator if name == 'b' else house[1].group.coordinator
+    ctrl = restarted(leader)
+    wait_for(lambda: ctrl.state == 'PLAYING' and gone.uid in ctrl._keeper.missing)
+    assert set(ctrl._keeper.members) == {'a', 'b', 'c'}
+    time.sleep(SETTLE)
+    if not listed:
+        gone.groups.append(Group(gone, [gone]))
+    gone.online = True
+    wait_for(lambda: members(leader) == {'a', 'b', 'c'})
+    assert leader.get_call_count('play_uri') == 1
+
+
+@pytest.mark.parametrize('when', ['before', 'later'])
+def test_speaker_moved_during_a_restart_stays_away(restarted, house, when):
+    a, b, c, d = house
+    b.unjoin()
+    if when == 'later':     # It was away, and then plays something else
+        b.online = False
+    ctrl = restarted(a)
+    wait_for(lambda: ctrl.state == 'PLAYING')
+    time.sleep(SETTLE)
+    b.state, b.online = 'PLAYING' if when == 'later' else 'STOPPED', True
+    time.sleep(SETTLE)
+    assert members(a) == {'a', 'c'} and not b.get_call_count('join')
+    b.state, b.online = 'STOPPED', False     # That it is away now does not matter
+    time.sleep(SETTLE)
+    b.online = True
+    time.sleep(SETTLE)
+    assert members(a) == {'a', 'c'}
+
+
+def test_stopped_music_does_not_forget_who_was_away(restarted, house):
+    """The zone is not watched while nothing plays"""
+    a, b, c, d = house
+    away(b)
+    ctrl = restarted(a, playing=False)
+    ctrl._keeper.expected = ('a', 'b', 'c')
+    time.sleep(SETTLE)
+    send(ctrl, CommandType.PLAY)
+    wait_for(lambda: 'b' in ctrl._keeper.missing)
+    b.online = True
+    wait_for(lambda: members(a) == {'a', 'b', 'c'})
+
+
+def test_picked_room_does_not_get_the_speakers_of_the_last_one(restarted, house, monkeypatch):
+    a, b, c, d = house
+    away(b)
+    ctrl = restarted(a)
+    wait_for(lambda: ctrl.state == 'PLAYING')
+    monkeypatch.setattr('soco.SoCo', lambda ip: d)
+    with ctrl._keeper.lock:     # No check in between
+        ctrl._keeper.expected = ('a', 'b', 'c', 'd')
+        ctrl.command_queue.put(create_command(CommandType.SWITCH_ZONE, zone_ip='d'))
+        time.sleep(POLL)
+    wait_for(lambda: ctrl.sonos is d and ctrl.state == 'PLAYING')
+    time.sleep(SETTLE)
+    b.online = True
+    time.sleep(SETTLE)
+    assert members(d) == {'d'}
+
+
+def test_play_in_another_room_does_not_get_the_speakers_of_the_last_one(restarted, house):
+    a, b, c, d = house
+    away(b)
+    ctrl = restarted(d)
+    wait_for(lambda: ctrl.playing and not ctrl._going_on)
+    assert ctrl.state == 'PAUSED'
+    send(ctrl, CommandType.PLAY)
+    time.sleep(SETTLE)
+    b.online = True
+    time.sleep(SETTLE)
+    assert ctrl.state == 'PLAYING' and members(d) == {'d'}

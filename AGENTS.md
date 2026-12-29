@@ -91,7 +91,8 @@ TinySonos/
 │   ├── playlists.py    # Reads M3U files, keeps the playlists made in the page
 │   ├── uploads.py      # Adds, deletes and restores music
 │   ├── edits.py        # Corrected names and covers, kept apart from the files
-│   ├── changes.py      # Errors and file names that all changes share
+│   ├── memory.py       # Keeps the queue through a restart
+│   ├── changes.py      # Errors, file names and safe writing that all changes share
 │   ├── pin.py          # Optional PIN for changes
 │   ├── adapter.py      # Backward compatibility bridge
 │   └── commands.py     # Command system
@@ -137,6 +138,11 @@ TinySonos/
 - Uploads write only into the folder `TinySonos` of the music folder, never replace a file, and keep deleted ones for a while
 - Corrections go into `DATAPATH`; **NEVER** change a music file for them
 - Tell `library.py` with `changed()` which files are new or gone
+
+**memory.py:**
+- Writes the queue in its own thread as it changes, because a container can be killed at any time
+- The controller notes what is true and decides at the start whether music goes on
+- **NEVER** holds up the controller thread
 
 **adapter.py:**
 - API translation

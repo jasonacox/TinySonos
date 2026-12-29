@@ -12,7 +12,7 @@ import re
 import threading
 from typing import Callable, Dict, Iterable, Optional, Set, Union
 
-from src.changes import ChangeError
+from src.changes import ChangeError, write_file
 from src.library import IMAGE_TYPES, MAX_COVER
 
 log = logging.getLogger(__name__)
@@ -91,7 +91,7 @@ class Edits:
             folder = os.path.join(self._folder(), self.COVER_FOLDER)
             try:
                 os.makedirs(folder, exist_ok=True)
-                self._write(os.path.join(folder, name), data)
+                write_file(os.path.join(folder, name), data)
             except OSError as e:
                 self._failed(e)
             self._change({path: {'cover': name} for path in paths})
@@ -129,7 +129,7 @@ class Edits:
         folder = self._folder()
         content = json.dumps({'version': 1, 'songs': songs}, ensure_ascii=False, indent=1).encode('utf-8')
         try:
-            self._write(os.path.join(folder, self.FILE_NAME), content)
+            write_file(os.path.join(folder, self.FILE_NAME), content)
         except OSError as e:
             self._failed(e)
         self._keep(songs)
@@ -144,15 +144,6 @@ class Edits:
                     os.remove(os.path.join(folder, name))
         except OSError as e:
             log.debug(f"Unused covers stay: {e}")
-
-    @staticmethod
-    def _write(path: str, content: bytes):
-        """Write a complete file or none"""
-        with open(path + '.new', 'wb') as f:
-            f.write(content)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(path + '.new', path)
 
     @staticmethod
     def _failed(error: OSError):

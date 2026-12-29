@@ -4,9 +4,6 @@
 
 Ideas in rough order. Suggestions and pull requests are welcome.
 
-### Next
-- [ ] **Keep the queue** when TinySonos restarts or is updated
-
 ### Later
 - [ ] Sleep timer
 - [ ] Preload the next song in Sonos, for no gap at all
@@ -18,15 +15,23 @@ Ideas in rough order. Suggestions and pull requests are welcome.
 
 ---
 
-## Unreleased
+## v0.8.0 - Keep the Queue (Current)
 
+### ✨ New
+- **The queue stays** when TinySonos is restarted or updated, with the current song, repeat and shuffle. Pages that are open just go on.
+- **The music goes on where it was** if TinySonos was away for less than 10 minutes. It stays quiet if you had paused it, if the speakers are paused or play something else, or if the computer itself was restarted, so that a power cut does not start music at night. Press Play to go on. On Windows, it always waits for Play.
+- **The same room**: TinySonos comes back in the room where it was. If those speakers start later, it looks for them for 10 minutes. Before, it took the first speaker that answered. A speaker of the room that is away during the restart is added again when it returns.
+
+With Docker, this needs `-v tinysonos:/data`, as playlists do. The update to this version still clears the queue one last time.
+
+### 📚 Smaller Things
 - README: where your music and playlists are kept, that they stay after an update, and to keep the page off the internet. New pictures.
 - A new `tinysonos-music` volume no longer starts with empty `cdrom`, `floppy` and `usb` folders.
 - The install command and `run.sh` also work in shells that do not set `UID`, such as `sh`.
 
 ---
 
-## v0.7.0 - Add Your Music (Current)
+## v0.7.0 - Add Your Music
 
 ### ✨ New
 - **Add music in the page**: songs or whole folders, from a phone, tablet or computer, with progress. Songs that are there already are skipped. Together with v0.5.0 and v0.6.0, no other program is needed any more.

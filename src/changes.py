@@ -2,6 +2,7 @@
 What everything that users can change has in common: errors and names of files.
 """
 
+import os
 import re
 import unicodedata
 
@@ -28,3 +29,12 @@ def file_name(text) -> str:
     if re.fullmatch(r'(con|prn|aux|nul|com\d|lpt\d)', name, re.IGNORECASE):
         name += '-'         # Windows can not have these
     return name if any(unicodedata.category(letter)[0] in 'LNPS' for letter in name) else ''
+
+
+def write_file(path: str, content: bytes):
+    """Write a complete file or none, also if the power fails"""
+    with open(path + '.new', 'wb') as f:
+        f.write(content)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(path + '.new', path)
