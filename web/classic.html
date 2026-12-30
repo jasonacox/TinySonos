@@ -867,6 +867,7 @@ Credits:
         const stateResponse = await fetch(getApiUrl('state'));
         const stateData = await stateResponse.json();
         const mainVolume = stateData.volume || 0;
+        currentZone = stateData.zone;
         
         let table = "<table style='margin-left: 10px;'>";
 

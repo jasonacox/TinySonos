@@ -430,7 +430,7 @@ const tests = {
         await wait(20);
         await page.tick(3);
         await wait(20);
-        assert.ok(/The music starts when one is found/.test(page.$('banner').textContent), page.$('banner').textContent);
+        assert.ok(/The music starts when your speaker is found/.test(page.$('banner').textContent), page.$('banner').textContent);
         found = {Kitchen: {ip: '1', state: false, volume: 9}};
         await refresh();
         assert.ok(/choose it in Rooms/.test(page.$('banner').textContent));

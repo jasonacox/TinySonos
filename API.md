@@ -281,7 +281,7 @@ Get the playback state and settings.
 }
 ```
 
-`state` is `PLAYING`, `PAUSED` or `STOPPED`. It is also `PLAYING` while the queue waits for a speaker. `zone` and `volume` are `null` until the first speaker is found. `waiting` is `true` if music starts by itself then.
+`state` is `PLAYING`, `PAUSED` or `STOPPED`. It is also `PLAYING` while the queue waits for a speaker. `zone` and `volume` are `null` until the first speaker is found. `waiting` is `true` if music starts by itself once a speaker is found; after a restart, once one of the last room is found.
 
 #### GET /queuedepth
 Get number of songs in queue.

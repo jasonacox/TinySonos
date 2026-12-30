@@ -338,7 +338,8 @@ def test_paused_song_that_waits_keeps_its_position_over_a_restart(silence):
     assert bath.get_call_count('play_uri') == 1
 
 
-def test_music_added_without_a_speaker_starts_after_another_restart(silence, caplog):
+@pytest.mark.parametrize('cleared', [False, True])
+def test_music_added_without_a_speaker_starts_after_another_restart(silence, caplog, cleared):
     house, start = silence
     server, get = start()
     get('/albumadd/1')
@@ -347,6 +348,16 @@ def test_music_added_without_a_speaker_starts_after_another_restart(silence, cap
     server.queue_memory.stop()
     server.controller.stop()
     server, get = start()
+    wait_for(lambda: get('/state')['waiting'])
+    get('/queue/clear')
+    wait_for(lambda: not get('/state')['waiting'])
+    if cleared:
+        house.append(speaker_at('10.0.0.5', 'kitchen'))
+        wait_for(lambda: get('/state')['zone'])
+        time.sleep(0.3)
+        assert get('/state')['state'] == 'STOPPED'      # Nothing is left to start
+        return
+    get('/queue/undo')
     time.sleep(0.3)
     assert not any('does not answer' in record.message for record in caplog.records)     # There is none to ask yet
     kitchen = speaker_at('10.0.0.5', 'kitchen')

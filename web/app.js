@@ -227,7 +227,7 @@ function reachable(ok) {
     if (state.zone === null && failures % 5 === 2) loadRooms();
     api('queuedepth').then(() => state.zone !== null ? 'The speakers are not answering. Looking for them\u2026'
         : rooms.length ? `Your speakers are not answering yet. ${state.waiting ? 'The music starts when they do. ' : ''}To play in another room, choose it in Rooms.`
-        : `No speakers found yet. Check that they have power and are on the same network as TinySonos.${state.waiting ? ' The music starts when one is found.' : ''}`,
+        : `No speakers found yet. Check that they have power and are on the same network as TinySonos.${state.waiting ? ' The music starts when your speaker is found.' : ''}`,
                            () => 'TinySonos is not answering. Trying again\u2026')
         .then(text => { if (failures) showBanner(text); });
 }

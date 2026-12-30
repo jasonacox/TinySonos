@@ -927,7 +927,10 @@ class PlaybackController:
 
     def waits_for_speaker(self) -> bool:
         """True if music starts by itself when the first speaker is found"""
-        return self.needs_speaker() and bool(self._going_on or self.state == "PLAYING" and self.musicqueue)
+        return self.needs_speaker() and self._has_music() and bool(self._going_on or self.state == "PLAYING")
+
+    def _has_music(self) -> bool:
+        return bool(self.playing or self.musicqueue)
 
     def speaker_found(self, speaker):
         """There was no speaker at all, and this one can be used. It is not of the zone of the last run."""
@@ -980,7 +983,7 @@ class PlaybackController:
 
     def _wait_to_go_on(self):
         """Called all the time by the controller thread: let music go on after a restart, as soon as that is possible."""
-        if not self._going_on:
+        if not self._going_on or not self._has_music():
             return
         if not self._memory.time_left(self._going_on):
             log.info("Queue: the music was away for too long to go on by itself")
