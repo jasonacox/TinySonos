@@ -26,7 +26,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements-dev.txt
       - run: python -m pytest --cov --cov-report=term-missing
 
   container:
@@ -35,11 +35,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t tinysonos .
-      - name: Start without a speaker (expect the clear error, not a crash)
+      - name: Start without a speaker (expect the page, and a clear message)
         run: |
-          code=0
-          output=$(docker run --rm tinysonos 2>&1) || code=$?
-          echo "$output"
-          test "$code" -eq 1
-          grep -q "No Sonos speakers found" <<< "$output"
-          ! grep -q "Traceback" <<< "$output"
+          docker run -d --name tinysonos -p 8001:8001 tinysonos
+          curl -sS --fail --retry 30 --retry-delay 1 --retry-all-errors -o page.html http://localhost:8001/ || true
+          docker logs tinysonos > log.txt 2>&1
+          cat log.txt
+          cmp page.html web/index.html
+          grep -q "No Sonos speakers found" log.txt
+          ! grep -q "Traceback" log.txt

@@ -137,7 +137,8 @@ python3 server.py
 | The music does not go on after a restart | The queue is there, press Play. Music only goes on by itself within 10 minutes, in the same room, and if the speakers are not paused and play nothing else. It never does after the computer itself was restarted, for example after a power cut. On Windows, it always waits for Play. |
 | The queue is empty after an update | With Docker, add `-v tinysonos:/data`. |
 | An old queue comes back after every restart | Look at `docker logs tinysonos`. If the queue could not be saved, its files may belong to another user, for example if `--user` was added later. Remove them from the `tinysonos` volume: `docker exec -u 0 tinysonos sh -c 'rm -f /data/queue.json* /data/playback.json*'`. |
-| The page does not open | Look at `docker logs tinysonos`. TinySonos needs at least one speaker to start. If the log says `No Sonos speakers found`, put the computer on the same network as the speakers. With Docker, use `--network host` on Linux. |
+| The page does not open | Look at `docker logs tinysonos`. With Docker, use `--network host` on Linux. |
+| The page says that the speakers are not answering | Check that a speaker has power. TinySonos keeps looking. If it finds none, put the computer on the same network as the speakers. |
 | Songs are queued but nothing plays | Look at `docker logs tinysonos`. If Sonos cannot get the music, allow port 54000 in the firewall, or set `MEDIAHOST` to this computer's address. |
 | Every song of a playlist is skipped | The paths do not match. Check `DROPPREFIX`. |
 | **New playlist** or **Edit** is missing | The menu at the top says why. With Docker, add `-v tinysonos:/data`. |
@@ -153,9 +154,10 @@ One thread, the [controller](src/controller.py), makes every change to the queue
 
 ## Contributing
 
-Ideas, bug reports and pull requests are welcome. The tests need no speaker:
+Ideas, bug reports and pull requests are welcome. Please read the principles in [AGENTS.md](AGENTS.md) first. The tests need no speaker:
 
 ```bash
+pip install -r requirements-dev.txt
 python -m pytest
 ```
 

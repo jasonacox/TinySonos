@@ -14,12 +14,13 @@ import time
 import requests
 from collections import deque
 from urllib.parse import unquote, urlparse
-from typing import Optional, Dict, List, Callable, Any, Tuple
+from typing import Optional, Dict, List, Callable, Tuple
 
 from soco.exceptions import SoCoSlaveException, SoCoUPnPException
 
 from . import zone
 from .commands import Command, CommandType, CommandQueue
+from .discovery import NoSpeaker
 from .memory import QueueMemory, Remembered
 
 log = logging.getLogger(__name__)
@@ -112,7 +113,7 @@ class PlaybackController:
         Initialize the playback controller.
         
         Args:
-            sonos: Sonos speaker instance
+            sonos: Sonos speaker instance, or a NoSpeaker until speaker_found()
             db: Music database
             db_songkey: Song key lookup dictionary
             mediahost: Media server hostname
@@ -318,6 +319,8 @@ class PlaybackController:
                 self._handle_restore(cmd.data)
             elif cmd.type == CommandType._ZONE_FOUND:
                 self._handle_zone_found(cmd.data)
+            elif cmd.type == CommandType._SPEAKER_FOUND:
+                self._handle_speaker_found(cmd.data)
             else:
                 log.warning(f"Unknown command type: {cmd.type}")
             
@@ -428,6 +431,8 @@ class PlaybackController:
         Raises:
             ConnectionError: If it does not answer (SoCo itself would block for 20 s)
         """
+        if self.needs_speaker():
+            raise requests.exceptions.ConnectionError("no speaker was found yet")
         if not zone.reachable(self.sonos):
             raise requests.exceptions.ConnectionError(f"{self.sonos.ip_address} does not answer")
         if follow:
@@ -907,6 +912,14 @@ class PlaybackController:
         """This speaker leads the zone of the last run, or what is there of it"""
         self.command_queue.put(Command(CommandType._ZONE_FOUND, data={'speaker': speaker}))
 
+    def needs_speaker(self) -> bool:
+        """True until the first speaker is found"""
+        return isinstance(self.sonos, NoSpeaker)
+
+    def speaker_found(self, speaker):
+        """There was no speaker at all, and this one can be used. It is not of the zone of the last run."""
+        self.command_queue.put(Command(CommandType._SPEAKER_FOUND, data={'speaker': speaker}))
+
     @changes_transport
     def _handle_restore(self, data: Dict):
         """Bring back the queue. Music that was playing waits for _go_on()."""
@@ -935,9 +948,21 @@ class PlaybackController:
         if not self._last_zone or data['speaker'] is self.sonos and not self._zone_missing:
             return
         self._zone_missing = False
+        self._start_in(data['speaker'])
+
+    def _handle_speaker_found(self, data: Dict):
+        """Use the first speaker that answers"""
+        if not self.needs_speaker():
+            return
+        if self._last_zone and self.state == "PLAYING":
+            return      # What waits to be played is for the room of the last run, so it must not start in another one
+        self._start_in(data['speaker'])
+
+    def _start_in(self, speaker):
+        """Use another zone, where nothing of ours plays yet"""
         with self._keeper.lock:     # Not in the middle of a check of the other zone
             self._epoch += 2        # What the monitor sees there now does not count
-            self._use_speaker(data['speaker'])
+            self._use_speaker(speaker)
             self._keeper.reset()
 
     def _wait_to_go_on(self):
