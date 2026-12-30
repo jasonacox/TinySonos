@@ -204,7 +204,7 @@ def test_page_opens_without_a_speaker(silence, caplog):
     house, start = silence
     server, get = start()
     assert any('No Sonos speakers found' in record.message for record in caplog.records)
-    assert get('/state') == {'state': 'STOPPED', 'zone': None, 'repeat': False, 'shuffle': False, 'volume': None}
+    assert get('/state') == {'state': 'STOPPED', 'zone': None, 'repeat': False, 'shuffle': False, 'volume': None, 'waiting': False}
     assert get('/speakers') == {} and 'uri' not in get('/current')
     assert get('/rescan') == {'Response': 'OK', 'zone': None}
     assert get('/albumlist/')[0]['title'] == 'Album'
@@ -212,7 +212,11 @@ def test_page_opens_without_a_speaker(silence, caplog):
         assert get(path) == {'Response': 'OK'}
     # What is added waits, however long it takes
     get('/albumadd/1')
-    wait_for(lambda: get('/state')['state'] == 'PLAYING')
+    wait_for(lambda: get('/state')['waiting'])
+    get('/queue/clear')
+    wait_for(lambda: not get('/state')['waiting'])      # Nothing is left to start
+    get('/queue/undo')
+    wait_for(lambda: get('/state')['waiting'])
     assert any('no speaker was found yet' in record.message for record in caplog.records)
     time.sleep(0.8)
     assert get('/queuedepth') == {'queuedepth': 2}
@@ -220,7 +224,9 @@ def test_page_opens_without_a_speaker(silence, caplog):
     house.append(kitchen)
     wait_for(lambda: kitchen.get_call_count('play_uri') == 1)
     wait_for(lambda: get('/playing').get('title') == 'Song 1')
-    assert get('/state')['zone'] == '10.0.0.5' and get('/state')['volume'] == 50
+    assert get('/state')['zone'] == '10.0.0.5' and get('/state')['volume'] == 50 and not get('/state')['waiting']
+    kitchen.join = None     # It leads the zone already
+    assert 'Error' not in get('/speaker_join/10.0.0.5')['Response']
     assert get('/speakers')['kitchen']['state'] is True
 
 
@@ -289,7 +295,7 @@ def test_everywhere_keeps_all_rooms(silence, monkeypatch):
     with monkeypatch.context() as slow:
         slow.setattr(server.controller, 'needs_speaker', lambda: True)
         for speaker in list(house):
-            assert 'Error' not in get(f'/speaker_join/{speaker.ip_address}')
+            assert 'Error' not in str(get(f'/speaker_join/{speaker.ip_address}'))
     assert joined == [('living', 'kitchen'), ('office', 'kitchen')]
 
 
@@ -311,6 +317,25 @@ def test_play_waits_for_the_paused_song(silence, stopped):
     wait_for(lambda: bath.get_call_count('play_uri') == 1)
     wait_for(lambda: get('/playing').get('title') == 'p')
     assert seeks == ([] if stopped else ['0:01:00'])
+
+
+def test_paused_song_that_waits_keeps_its_position_over_a_restart(silence):
+    house, start = silence
+    server, get = start(zone=['bath'], state='PAUSED', queue=['a'], playing={'title': 'p', 'path': 'http://x/p.mp3', 'qid': 9})
+    get('/toggle/repeat')
+    get('/play')
+    wait_for(lambda: get('/state')['waiting'])
+    time.sleep(0.3)
+    server.queue_memory.stop()
+    server.controller.stop()
+    server, get = start()
+    wait_for(lambda: get('/state')['waiting'])      # Goes on by itself
+    assert get('/playing')['title'] == 'p' and [song['title'] for song in get('/queue')] == ['a', 'p']
+    bath, seeks = speaker_at('10.0.0.6', 'bath'), []
+    bath.seek = lambda position: seeks.append(position)
+    house.append(bath)
+    wait_for(lambda: seeks == ['0:01:00'], 15)
+    assert bath.get_call_count('play_uri') == 1
 
 
 def test_music_added_without_a_speaker_starts_after_another_restart(silence, caplog):
@@ -397,10 +422,10 @@ def test_a_speaker_that_fails_gives_an_error(server, monkeypatch):
 
 
 def test_errors_are_counted(server):
-    for path, count in (('/addsong/none', 1), ('/speaker_join/x', 1), ('/state', 0), ('/search/Error', 0), ('/', 0)):
+    for path, count in (('/addsong/none', 1), ('/speaker_unjoin/x', 1), ('/state', 0), ('/search/Error', 0), ('/', 0)):
         errors, gets = server.serverstats['errors'], server.serverstats['gets']
-        if path == '/speaker_join/x':
-            server.sonos.join = None        # Fails
+        if path == '/speaker_unjoin/x':
+            server.sonos.unjoin = None      # Fails
         assert raw(server, path).status_code == 200
         wait_for(lambda: server.serverstats['gets'] == gets + 1)
         assert server.serverstats['errors'] == errors + count

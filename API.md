@@ -276,11 +276,12 @@ Get the playback state and settings.
     "zone": "10.0.1.100",
     "repeat": false,
     "shuffle": false,
-    "volume": 25
+    "volume": 25,
+    "waiting": false
 }
 ```
 
-`state` is `PLAYING`, `PAUSED` or `STOPPED`. It is also `PLAYING` while the queue waits for a speaker. `zone` and `volume` are `null` until the first speaker is found.
+`state` is `PLAYING`, `PAUSED` or `STOPPED`. It is also `PLAYING` while the queue waits for a speaker. `zone` and `volume` are `null` until the first speaker is found. `waiting` is `true` if music starts by itself then.
 
 #### GET /queuedepth
 Get number of songs in queue.

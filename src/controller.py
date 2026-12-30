@@ -925,6 +925,10 @@ class PlaybackController:
         """True until the first speaker is found"""
         return isinstance(self.sonos, NoSpeaker)
 
+    def waits_for_speaker(self) -> bool:
+        """True if music starts by itself when the first speaker is found"""
+        return self.needs_speaker() and bool(self._going_on or self.state == "PLAYING" and self.musicqueue)
+
     def speaker_found(self, speaker):
         """There was no speaker at all, and this one can be used. It is not of the zone of the last run."""
         self.command_queue.put(Command(CommandType._SPEAKER_FOUND, data={'speaker': speaker}))
@@ -1058,15 +1062,18 @@ class PlaybackController:
         songs = self.musicqueue
         if self._unfetched:     # They wait for another try, and with repeat they are in the queue as well
             songs = list({id(song): song for song in self._unfetched + songs}.values())
-        position = self._position if self.state != "STOPPED" else None
+        playing, position = self.playing, self._position if self.state != "STOPPED" else None
         if self._resume_at is not None:
             position = self._resume_at
+        if self._start_at and songs and songs[0] is self._start_at[0]:
+            # For the next run it is the current song again, and with repeat it also comes back at the end
+            (playing, position), songs = self._start_at, songs[1:] + (songs[:1] if self.repeat else [])
         # What waits is still the same for the next run
         state = "PLAYING" if self._going_on else self.state
         speaker, members = None, self._last_zone
         if not members:     # Copying the dict is atomic, while its lock can be taken for seconds
             speaker, members = self.sonos, tuple(dict.fromkeys([*self._keeper.members.copy(), *self._keeper.expected]))
-        self._memory.note(self.playing, songs, state, self.repeat, self.shuffle, position or '',
+        self._memory.note(playing, songs, state, self.repeat, self.shuffle, position or '',
                           speaker, members, self._going_on, self._epoch)
 
     # ========================================================================

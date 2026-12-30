@@ -458,12 +458,6 @@ Credits:
                     if (data.repeat) repeatIcon.classList.add('active'); else repeatIcon.classList.remove('active');
                 }
             }
-            // Update volume
-            const volEl = document.getElementById('volume');
-            if (volEl) volEl.textContent = data.volume === null ? '-' : data.volume;
-            const volSliderEl = document.getElementById('volume-slider');
-            if (volSliderEl) volSliderEl.value = data.volume || 0;
-            currentZone = data.zone;
         });
         
         eventSource.addEventListener('volume_changed', (e) => {

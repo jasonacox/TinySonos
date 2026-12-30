@@ -411,8 +411,8 @@ const tests = {
         assert.ok(page.sheet().includes('Mounted :ro.') && page.sheet().includes('In Plex.'));
     },
     async 'without a speaker the page says what to do'() {
-        let zone = null, found = {}, volume = null, playing = 'STOPPED';
-        const known = server({}), page = open(url => url === '/state' ? {state: playing, zone: zone, volume: volume} :
+        let zone = null, found = {}, volume = null, waiting = false;
+        const known = server({}), page = open(url => url === '/state' ? {state: 'STOPPED', zone: zone, volume: volume, waiting: waiting} :
             url === '/speakers' ? found : url === '/current' ? (volume === null ? {} : {uri: ''}) : known(url));
         await wait(20);
         const refresh = async () => { await page.tick(30); await wait(20); };
@@ -425,9 +425,11 @@ const tests = {
         assert.ok(!page.$('banner').hidden && /^No speakers found yet/.test(page.$('banner').textContent), page.$('banner').textContent);
         assert.strictEqual(String(page.$('volume').value), '0');
         assert.ok(!/starts/.test(page.$('banner').textContent));
-        playing = 'PLAYING';
-        await refresh();
-        await refresh();
+        waiting = true;
+        await page.tick(18);
+        await wait(20);
+        await page.tick(3);
+        await wait(20);
         assert.ok(/The music starts when one is found/.test(page.$('banner').textContent), page.$('banner').textContent);
         found = {Kitchen: {ip: '1', state: false, volume: 9}};
         await refresh();

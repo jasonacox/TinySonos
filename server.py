@@ -704,7 +704,8 @@ def playback_state():
         'zone': zone,
         'repeat': full_state['repeat'],
         'shuffle': full_state['shuffle'],
-        'volume': None if zone is None else sonos.group.volume
+        'volume': None if zone is None else sonos.group.volume,
+        'waiting': controller.waits_for_speaker()
     }
 
 @get('/playing')
@@ -867,7 +868,8 @@ def join_speaker(ip):
         return set_zone(ip)     # The first one
     try:
         coordinator, speaker = leader(), soco.SoCo(ip)
-        speaker.join(coordinator)
+        if speaker.ip_address != coordinator.ip_address:    # It can not join itself
+            speaker.join(coordinator)
         log.info(f"Speaker {speaker.player_name} joined the group of {coordinator.player_name}")
         return {"Response": f"Speaker {speaker.player_name} joined group"}
     except Exception as e:
