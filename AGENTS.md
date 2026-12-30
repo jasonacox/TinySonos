@@ -12,7 +12,7 @@ This document provides guidelines for AI assistants (Claude, GPT, etc.) contribu
 2. **Single Responsibility** - Each component has one clear purpose
 3. **Backward Compatibility** - Feature flags enable safe rollback
 4. **Observable Behavior** - Extensive logging and statistics
-5. **User-Centric Design** - UI responsiveness and feedback matter
+5. **Users First** - Playing music should be easy and intuitive for everyone in the house. If a change makes it harder or more confusing to use, it has failed, however good the code is. Respond to every tap, and when something goes wrong, say what happened in plain words and what to do next
 
 ### Development Mantras
 
@@ -678,6 +678,7 @@ Give the reviewer this prompt, plus one or two questions about the riskiest part
 > 4. **Input**: what happens with missing media, odd file names, and a request from another device on the network?
 > 5. **Tests**: break the new code on purpose. Does a test fail? Could any test fail just because the machine is slow?
 > 6. **Scope**: what could be removed without losing the feature or fix?
+> 7. **Ease of use**: use the change as someone who just wants to play music, on a phone, tablet and computer. Is anything confusing, surprising or harder than before? Does each error say what to do next?
 >
 > Report only findings you reproduced, each with file, line, severity and a fix. List anything you could not test, such as behavior on real speakers. End with **Approve** or **Request changes**.
 
