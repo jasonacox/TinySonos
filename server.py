@@ -251,13 +251,19 @@ def get_static(web_root, fpath):
             return f.read(), ftype
     return None, None
 
-def detect_ip_address():
-    """Return the local ip-address"""
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.connect(("8.8.8.8", 80))
-    ip_address = s.getsockname()[0]
-    s.close()
-    return ip_address
+def detect_ip_address(interval=5):
+    """Return the local ip-address. Waits for the network, which can start later than TinySonos."""
+    told = False
+    while True:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("8.8.8.8", 80))
+                return s.getsockname()[0]
+        except OSError as e:
+            if not told:
+                log.warning(f"Waiting for the network ({e}). If it has no way to the internet, set MEDIAHOST.")
+                told = True
+            time.sleep(interval)
 
 def use_plex_export():
     """
@@ -659,24 +665,29 @@ def answer_get(address):
 
 # What is playing
 
+def leader():
+    """The speaker that leads the zone now. The controller only follows changes while it plays."""
+    return sonos if zone is None else soco.SoCo(zone).group.coordinator
+
 @get('/current')
 def current_track():
     """What the speaker is playing, also if it is not from TinySonos"""
     try:
-        speaker = sonos if zone is None else soco.SoCo(zone).group.coordinator
+        speaker = leader()
         track = speaker.get_current_track_info().copy()
         track['state'] = speaker.get_current_transport_info()['current_transport_state']
         return track
     except Exception as e:
-        if not controller.needs_speaker():
+        if zone is not None:
             log.warning(f"Timeout getting current track info: {e}")
         return {"title": "", "artist": "", "album": "", "position": "0:00:00", "duration": "0:00:00", "state": "STOPPED"}
 
 @get('/location')
 def location():
     """The same, with the state of the controller"""
-    track = sonos.get_current_track_info()
-    track['sonos_state'] = sonos.get_current_transport_info()['current_transport_state']
+    speaker = leader()
+    track = speaker.get_current_track_info()
+    track['sonos_state'] = speaker.get_current_transport_info()['current_transport_state']
     full_state = adapter.get_full_state()
     track['state'] = full_state['state']
     # Use controller's album_art if we're managing playback
@@ -693,7 +704,7 @@ def playback_state():
         'zone': zone,
         'repeat': full_state['repeat'],
         'shuffle': full_state['shuffle'],
-        'volume': None if controller.needs_speaker() else sonos.group.volume
+        'volume': None if zone is None else sonos.group.volume
     }
 
 @get('/playing')
@@ -758,8 +769,9 @@ def set_volume(wanted):
 def disconnect():
     """Disconnect from external music sources by stopping and clearing the queue of the speaker"""
     try:
-        sonos.stop()
-        sonos.clear_queue()
+        speaker = leader()
+        speaker.stop()
+        speaker.clear_queue()
     except Exception as e:
         log.debug(f"Disconnect: {e}")
     return OK
@@ -851,10 +863,10 @@ def speakers():
 @get('/speaker_join/')
 def join_speaker(ip):
     """Add a speaker to the zone"""
-    if controller.needs_speaker():
+    if zone is None:
         return set_zone(ip)     # The first one
     try:
-        coordinator, speaker = soco.SoCo(zone).group.coordinator, soco.SoCo(ip)
+        coordinator, speaker = leader(), soco.SoCo(ip)
         speaker.join(coordinator)
         log.info(f"Speaker {speaker.player_name} joined the group of {coordinator.player_name}")
         return {"Response": f"Speaker {speaker.player_name} joined group"}
@@ -909,7 +921,7 @@ def set_zone(ip):
 def rescan():
     """Look for speakers again. The zone only changes if it no longer answers."""
     global zone, sonos
-    if controller.needs_speaker():
+    if zone is None:
         look_for_first_speaker()
     elif not speaker_reachable(sonos):
         coordinator = find_coordinator()
@@ -1297,6 +1309,7 @@ def look_for_speakers(patience=600, interval=15):
         time.sleep(interval)
         try:
             if controller.needs_speaker():
+                until = time.monotonic() + patience     # The others need time from when the first one is there
                 look_for_first_speaker()
                 continue
             if not controller.looks_for_zone():

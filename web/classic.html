@@ -460,9 +460,9 @@ Credits:
             }
             // Update volume
             const volEl = document.getElementById('volume');
-            if (volEl) volEl.textContent = data.volume;
+            if (volEl) volEl.textContent = data.volume === null ? '-' : data.volume;
             const volSliderEl = document.getElementById('volume-slider');
-            if (volSliderEl) volSliderEl.value = data.volume;
+            if (volSliderEl) volSliderEl.value = data.volume || 0;
             currentZone = data.zone;
         });
         
@@ -853,9 +853,9 @@ Credits:
             currentZone = data.zone;
 
             const volEl = document.getElementById('volume');
-            if (volEl) volEl.textContent = data.volume;
+            if (volEl) volEl.textContent = data.volume === null ? '-' : data.volume;
             const volSliderEl = document.getElementById('volume-slider');
-            if (volSliderEl) volSliderEl.value = data.volume;
+            if (volSliderEl) volSliderEl.value = data.volume || 0;
             
         } catch (error) {
             handleApiError(error, 'Get state');

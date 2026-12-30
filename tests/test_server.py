@@ -5,6 +5,7 @@ Tests for server.py over HTTP (no Sonos hardware needed).
 import http.client
 import json
 import re
+import socket
 import sys
 import threading
 import time
@@ -15,6 +16,7 @@ import requests
 import soco
 
 from tests.mock_sonos import MockSonos
+from tests.test_zone import Group, Speaker
 
 
 @pytest.fixture
@@ -166,18 +168,18 @@ def silence(monkeypatch, media, tmp_path):
     monkeypatch.setattr('src.discovery.discover_speakers', lambda *args: list(house))
     monkeypatch.setattr(soco, 'SoCo', lambda ip: next(speaker for speaker in house if speaker.ip_address == ip))
 
-    def start(zone=(), queue=None, state='STOPPED'):
+    def start(zone=(), queue=None, state='STOPPED', playing=None, patience=0.5):
         if zone:
             (tmp_path / 'data').mkdir()
             songs = [{'title': title, 'path': f'http://x/{title}.mp3', 'qid': n + 1} for n, title in enumerate(queue or [])]
-            for name, content in (('queue', {'media': 'http://x', 'playing': {}, 'queue': songs}),
-                                  ('playback', {'state': state, 'repeat': False, 'shuffle': False, 'qid': None,
-                                                'position': '', 'zone': list(zone)})):
+            for name, content in (('queue', {'media': 'http://x', 'playing': playing or {}, 'queue': songs}),
+                                  ('playback', {'state': state, 'repeat': False, 'shuffle': False, 'qid': (playing or {}).get('qid'),
+                                                'position': '0:01:00' if playing else '', 'zone': list(zone)})):
                 (tmp_path / 'data' / f'{name}.json').write_text(json.dumps({'version': 1, **content}))
         monkeypatch.delitem(sys.modules, 'server', raising=False)
         import server
         look = server.look_for_speakers
-        server.look_for_speakers = lambda: look(patience=0.5, interval=0.1)
+        server.look_for_speakers = lambda: look(patience=patience, interval=0.1)
         server.load_db()
         server.restore_queue()
         servers.append((server, serve(server, server.apihandler)))
@@ -252,7 +254,7 @@ def test_someone_picks_the_first_speaker(silence, command):
 def test_another_room_is_used_if_nothing_waits(silence):
     """The room of the last run comes first, as long as someone has not used the other one"""
     house, start = silence
-    server, get = start(zone=['bath'], queue=['a', 'b'])
+    server, get = start(zone=['bath'], queue=['a', 'b'], patience=10)
     kitchen, bath = speaker_at('10.0.0.5', 'kitchen'), speaker_at('10.0.0.6', 'bath')
     house.append(kitchen)
     wait_for(lambda: get('/state')['zone'] == '10.0.0.5')
@@ -263,6 +265,70 @@ def test_another_room_is_used_if_nothing_waits(silence):
     assert not kitchen.get_call_count('play_uri') and not bath.get_call_count('play_uri')
 
 
+def test_time_for_the_last_room_starts_with_the_first_speaker(silence):
+    """All speakers can be away for long, for example until the router is back"""
+    house, start = silence
+    server, get = start(zone=['bath'], queue=['a'], patience=2)
+    time.sleep(2.3)
+    house.append(speaker_at('10.0.0.5', 'kitchen'))
+    wait_for(lambda: get('/state')['zone'] == '10.0.0.5')
+    time.sleep(0.4)
+    house.append(speaker_at('10.0.0.6', 'bath'))
+    wait_for(lambda: get('/state')['zone'] == '10.0.0.6')
+
+
+def test_everywhere_keeps_all_rooms(silence, monkeypatch):
+    """The page joins one speaker after the other, faster than the controller changes to the first one"""
+    house, start = silence
+    server, get = start()
+    joined = []
+    for ip, name in (('10.0.0.5', 'kitchen'), ('10.0.0.7', 'living'), ('10.0.0.8', 'office')):
+        speaker = speaker_at(ip, name)
+        speaker.join = lambda leader, name=name: joined.append((name, leader.uid))
+        house.append(speaker)
+    with monkeypatch.context() as slow:
+        slow.setattr(server.controller, 'needs_speaker', lambda: True)
+        for speaker in list(house):
+            assert 'Error' not in get(f'/speaker_join/{speaker.ip_address}')
+    assert joined == [('living', 'kitchen'), ('office', 'kitchen')]
+
+
+@pytest.mark.parametrize('stopped', [False, True])
+def test_play_waits_for_the_paused_song(silence, stopped):
+    house, start = silence
+    server, get = start(zone=['bath'], state='PAUSED', playing={'title': 'p', 'path': 'http://x/p.mp3', 'qid': 9})
+    wait_for(lambda: get('/state')['state'] == 'PAUSED')
+    get('/play')
+    wait_for(lambda: get('/state')['state'] == 'PLAYING')
+    if stopped:     # From the start then, as after any other stop
+        get('/stop')
+        wait_for(lambda: get('/state')['state'] == 'STOPPED')
+        get('/play')
+        wait_for(lambda: get('/state')['state'] == 'PLAYING')
+    bath, seeks = speaker_at('10.0.0.6', 'bath'), []
+    bath.seek = lambda position: seeks.append(position)
+    house.append(bath)
+    wait_for(lambda: bath.get_call_count('play_uri') == 1)
+    wait_for(lambda: get('/playing').get('title') == 'p')
+    assert seeks == ([] if stopped else ['0:01:00'])
+
+
+def test_music_added_without_a_speaker_starts_after_another_restart(silence, caplog):
+    house, start = silence
+    server, get = start()
+    get('/albumadd/1')
+    wait_for(lambda: get('/state')['state'] == 'PLAYING')
+    time.sleep(0.3)
+    server.queue_memory.stop()
+    server.controller.stop()
+    server, get = start()
+    time.sleep(0.3)
+    assert not any('does not answer' in record.message for record in caplog.records)     # There is none to ask yet
+    kitchen = speaker_at('10.0.0.5', 'kitchen')
+    house.append(kitchen)
+    wait_for(lambda: kitchen.get_call_count('play_uri') == 1, 15)
+
+
 def test_first_speaker_is_only_used_once(silence):
     """The search can find two at the same moment, or someone picks a room meanwhile"""
     house, start = silence
@@ -271,6 +337,37 @@ def test_first_speaker_is_only_used_once(silence):
     server.controller.speaker_found(speaker_at('10.0.0.6', 'bath'))
     wait_for(lambda: server.controller.stats['commands_processed'] >= 2)
     assert server.controller.sonos is house[0]
+
+
+def test_other_app_is_stopped_after_the_speakers_were_grouped(server, get, monkeypatch):
+    """The controller does not follow changes while it is stopped"""
+    groups = []
+    kitchen, living = Speaker('kitchen', groups), Speaker('living', groups)
+    groups += [Group(kitchen, [kitchen]), Group(living, [living])]
+    monkeypatch.setattr(soco, 'SoCo', lambda ip: {'kitchen': kitchen, 'living': living}[ip])
+    server.controller.sonos = kitchen
+    server.zone_changed(kitchen)
+    kitchen.join(living)
+    living.state, living.current_uri = 'PLAYING', 'x-spotify:1'
+    assert get('/location')['sonos_state'] == 'PLAYING'
+    assert get('/disconnect') == {'Response': 'OK'}
+    assert living.state == 'STOPPED'
+
+
+def test_network_that_starts_later(server, monkeypatch, caplog):
+    tries = []
+
+    class Socket(socket.socket):
+        def connect(self, address):
+            tries.append(address)
+            if len(tries) < 3:
+                raise OSError(101, 'Network unreachable')
+
+        def getsockname(self):
+            return ('10.0.0.1', 1)
+    monkeypatch.setattr(server.socket, 'socket', Socket)
+    assert server.detect_ip_address(interval=0) == '10.0.0.1'
+    assert sum('Waiting for the network' in record.message for record in caplog.records) == 1
 
 
 def raw(server, path):

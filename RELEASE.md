@@ -28,6 +28,7 @@ Today, another website that is open in a browser on your network can control pla
 
 ### ✨ Better
 - **TinySonos starts without a speaker.** The page opens and says that it is looking for the speakers. Before, TinySonos ended, so a new user only saw a page that did not open. What you add meanwhile plays as soon as a speaker is found. After a restart, music that waits only starts in the room where it was, unless you pick another one.
+- **It also waits for the network**, for example if this computer starts faster than the router after a power cut.
 - **The page says what to do** if it finds no speaker, and the message no longer covers the buttons at the top.
 
 ### 🔧 Under the Hood

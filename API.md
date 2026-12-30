@@ -878,7 +878,7 @@ Look for Sonos speakers again.
 {"Response": "OK", "zone": "10.0.1.100"}
 ```
 
-**Note:** The zone stays the same as long as it answers. If it does not, the music moves to another speaker. To reload the music database, use [/loaddb](#get-loaddb).
+**Note:** `zone` is `null` until the first speaker is found, and follows a moment after this answer; see [/state](#get-state). The zone stays the same as long as it answers. If it does not, the music moves to another speaker. To reload the music database, use [/loaddb](#get-loaddb).
 
 ---
 

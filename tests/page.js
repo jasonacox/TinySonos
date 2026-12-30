@@ -322,7 +322,9 @@ const tests = {
         assert.ok(page.sheet().includes('1 song added<'));
     },
     async 'an upload keeps the PIN and the page'() {
-        const options = {uploads: true, pin: '2468', upload: () => wait(60).then(() => ({result: 'added', path: 'p'})), version: '1'};
+        let finish;
+        const uploaded = new Promise(resolve => { finish = () => resolve({result: 'added', path: 'p'}); });
+        const options = {uploads: true, pin: '2468', upload: () => uploaded, version: '1'};
         const page = open(server(options));
         await wait(20);
         await page.drop([file('a.mp3', 1)]);
@@ -332,7 +334,8 @@ const tests = {
         await page.tick(400);
         assert.ok(page.gets.filter(url => url === '/stats').length > 1 && !page.$('upload-status').hidden);
         assert.strictEqual(page.location.reloads, 0);
-        await wait(80);
+        finish();
+        await wait(20);
         assert.ok(kept() > before + 1);
         await page.tick(400);
         assert.ok(page.location.reloads > 0);
@@ -408,8 +411,8 @@ const tests = {
         assert.ok(page.sheet().includes('Mounted :ro.') && page.sheet().includes('In Plex.'));
     },
     async 'without a speaker the page says what to do'() {
-        let zone = null, found = {}, volume = null;
-        const known = server({}), page = open(url => url === '/state' ? {state: 'STOPPED', zone: zone, volume: volume} :
+        let zone = null, found = {}, volume = null, playing = 'STOPPED';
+        const known = server({}), page = open(url => url === '/state' ? {state: playing, zone: zone, volume: volume} :
             url === '/speakers' ? found : url === '/current' ? (volume === null ? {} : {uri: ''}) : known(url));
         await wait(20);
         const refresh = async () => { await page.tick(30); await wait(20); };
@@ -421,6 +424,11 @@ const tests = {
         assert.ok(asked() > first);
         assert.ok(!page.$('banner').hidden && /^No speakers found yet/.test(page.$('banner').textContent), page.$('banner').textContent);
         assert.strictEqual(String(page.$('volume').value), '0');
+        assert.ok(!/starts/.test(page.$('banner').textContent));
+        playing = 'PLAYING';
+        await refresh();
+        await refresh();
+        assert.ok(/The music starts when one is found/.test(page.$('banner').textContent), page.$('banner').textContent);
         found = {Kitchen: {ip: '1', state: false, volume: 9}};
         await refresh();
         assert.ok(/choose it in Rooms/.test(page.$('banner').textContent));

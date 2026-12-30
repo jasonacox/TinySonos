@@ -158,6 +158,7 @@ class PlaybackController:
         self._fetches = deque(maxlen=100)  # (path, time) of files requested from the media server
         self._unconfirmed: Optional[CommandType] = None  # Pause or stop that may not have arrived
         self._resume_at: Optional[str] = None  # Set if Play has to send the song to a new zone
+        self._start_at: Optional[Tuple[Dict, str]] = None  # A song that waits for a speaker, and where it goes on
         self._position: Optional[str] = None  # Last position seen in the current song
 
         self._memory: Optional[QueueMemory] = None  # Gets the queue once the previous one is restored
@@ -371,7 +372,8 @@ class PlaybackController:
                 self._reach_leader(follow=stop_first)
                 if stop_first:
                     self._stop_before_next()
-                self._play_song(song)
+                self._continue_song(song, self._start_at[1] if self._start_at and self._start_at[0] is song else None)
+                self._start_at = None
             except (requests.exceptions.ConnectionError, SoCoSlaveException) as e:
                 log.warning(f"Speaker not available, waiting for one: {e}")
                 self._wait([song], delay=1)
@@ -570,7 +572,12 @@ class PlaybackController:
             self.state = "PLAYING"
             self._notify_state_changed()
         except Exception as e:
-            log.error(f"Error resuming playback: {e}")
+            if self.needs_speaker() and self.playing:
+                log.info("Play: waiting for the first speaker")
+                self._start_at = (self.playing, self._resume_at or '')
+                self._wait([self.playing], delay=1)
+            else:
+                log.error(f"Error resuming playback: {e}")
     
     @changes_transport
     def _handle_seek(self, data: Dict):
@@ -618,8 +625,10 @@ class PlaybackController:
     def _send_halt(self, command: CommandType, state: str):
         self._unconfirmed = None
         self._going_on = None
-        if command == CommandType.STOP and self._resume_at is not None:
-            self._resume_at = ''    # From the start, as after any other stop
+        if command == CommandType.STOP:     # From the start then
+            self._start_at = None
+            if self._resume_at is not None:
+                self._resume_at = ''
         try:
             self._reach_leader()
             if command == CommandType.PAUSE:
@@ -972,7 +981,7 @@ class PlaybackController:
         if not self._memory.time_left(self._going_on):
             log.info("Queue: the music was away for too long to go on by itself")
             self._going_on = None
-        elif not self._zone_missing and time.monotonic() >= self._go_on_at:
+        elif not self._zone_missing and not self.needs_speaker() and time.monotonic() >= self._go_on_at:
             self._go_on_at = time.monotonic() + self.GO_ON_RETRY
             self._go_on()
 
@@ -1019,8 +1028,8 @@ class PlaybackController:
             (False if someone paused the speaker, plays something else or leads the zone from another room, position of the song)
         """
         self._reach_leader(follow=False)
-        if self.sonos.uid not in self._last_zone:
-            return False, position
+        if self._last_zone and self.sonos.uid not in self._last_zone:
+            return False, position      # Without a last zone, there was no speaker yet
         state = self.sonos.get_current_transport_info()['current_transport_state']
         track = self.sonos.get_current_track_info()
 
