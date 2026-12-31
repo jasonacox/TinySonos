@@ -1,0 +1,19 @@
+# Not needed to run TinySonos
+.git
+.github
+.gitignore
+.dockerignore
+.coverage
+.coveragerc
+.pytest_cache
+**/__pycache__
+venv
+Dockerfile
+docs
+tests
+pytest.ini
+requirements-dev.txt
+local.sh
+run.sh
+AGENTS.md
+API.md

@@ -884,8 +884,8 @@ def test_server_goes_on_in_the_same_room(house, monkeypatch, caplog, room):
     monkeypatch.delitem(sys.modules, 'server', raising=False)
     import server
     server.log.setLevel(logging.INFO)
-    look = server.look_for_zone
-    server.look_for_zone = lambda: look(patience=5, interval=0.2)
+    look = server.look_for_speakers
+    server.look_for_speakers = lambda: look(patience=5, interval=0.2)
     with caplog.at_level(logging.INFO):
         server.restore_queue()
         if room == 'is not needed any more':        # Someone presses Play in the other one

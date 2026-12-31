@@ -1,11 +1,17 @@
-soco
-rangehttpserver
-requests
-tinytag>=2.0
+# What TinySonos needs, with exact versions, so that every build is the same.
+# Dependabot suggests updates once a month.
+rangehttpserver==1.4.0
+requests==2.34.2
+soco==0.33.2
+tinytag==2.3.4
 
-# Testing dependencies
-pytest>=7.4.0
-pytest-asyncio>=0.21.0
-pytest-mock>=3.11.0
-pytest-cov>=4.1.0
-pytest-timeout>=2.1.0
+# Needed by the packages above
+appdirs==1.4.4
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.22
+ifaddr==0.2.0
+lxml==6.2.1
+packaging==26.3
+urllib3==2.8.1
+xmltodict==1.0.6

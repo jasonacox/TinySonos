@@ -49,6 +49,7 @@ class CommandType(Enum):
     _ZONE_PLAN = "_zone_plan"
     _RESTORE = "_restore"
     _ZONE_FOUND = "_zone_found"
+    _SPEAKER_FOUND = "_speaker_found"
     _WATCHDOG_CHECK = "_watchdog_check"
 
 

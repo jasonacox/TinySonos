@@ -14,12 +14,13 @@ import time
 import requests
 from collections import deque
 from urllib.parse import unquote, urlparse
-from typing import Optional, Dict, List, Callable, Any, Tuple
+from typing import Optional, Dict, List, Callable, Tuple
 
 from soco.exceptions import SoCoSlaveException, SoCoUPnPException
 
 from . import zone
 from .commands import Command, CommandType, CommandQueue
+from .discovery import NoSpeaker
 from .memory import QueueMemory, Remembered
 
 log = logging.getLogger(__name__)
@@ -112,7 +113,7 @@ class PlaybackController:
         Initialize the playback controller.
         
         Args:
-            sonos: Sonos speaker instance
+            sonos: Sonos speaker instance, or a NoSpeaker until speaker_found()
             db: Music database
             db_songkey: Song key lookup dictionary
             mediahost: Media server hostname
@@ -157,6 +158,7 @@ class PlaybackController:
         self._fetches = deque(maxlen=100)  # (path, time) of files requested from the media server
         self._unconfirmed: Optional[CommandType] = None  # Pause or stop that may not have arrived
         self._resume_at: Optional[str] = None  # Set if Play has to send the song to a new zone
+        self._start_at: Optional[Tuple[Dict, str]] = None  # A song that waits for a speaker, and where it goes on
         self._position: Optional[str] = None  # Last position seen in the current song
 
         self._memory: Optional[QueueMemory] = None  # Gets the queue once the previous one is restored
@@ -318,6 +320,8 @@ class PlaybackController:
                 self._handle_restore(cmd.data)
             elif cmd.type == CommandType._ZONE_FOUND:
                 self._handle_zone_found(cmd.data)
+            elif cmd.type == CommandType._SPEAKER_FOUND:
+                self._handle_speaker_found(cmd.data)
             else:
                 log.warning(f"Unknown command type: {cmd.type}")
             
@@ -368,7 +372,8 @@ class PlaybackController:
                 self._reach_leader(follow=stop_first)
                 if stop_first:
                     self._stop_before_next()
-                self._play_song(song)
+                self._continue_song(song, self._start_at[1] if self._start_at and self._start_at[0] is song else None)
+                self._start_at = None
             except (requests.exceptions.ConnectionError, SoCoSlaveException) as e:
                 log.warning(f"Speaker not available, waiting for one: {e}")
                 self._wait([song], delay=1)
@@ -428,6 +433,8 @@ class PlaybackController:
         Raises:
             ConnectionError: If it does not answer (SoCo itself would block for 20 s)
         """
+        if self.needs_speaker():
+            raise requests.exceptions.ConnectionError("no speaker was found yet")
         if not zone.reachable(self.sonos):
             raise requests.exceptions.ConnectionError(f"{self.sonos.ip_address} does not answer")
         if follow:
@@ -565,7 +572,12 @@ class PlaybackController:
             self.state = "PLAYING"
             self._notify_state_changed()
         except Exception as e:
-            log.error(f"Error resuming playback: {e}")
+            if self.needs_speaker() and self.playing:
+                log.info("Play: waiting for the first speaker")
+                self._start_at = (self.playing, self._resume_at or '')
+                self._wait([self.playing], delay=1)
+            else:
+                log.error(f"Error resuming playback: {e}")
     
     @changes_transport
     def _handle_seek(self, data: Dict):
@@ -613,8 +625,10 @@ class PlaybackController:
     def _send_halt(self, command: CommandType, state: str):
         self._unconfirmed = None
         self._going_on = None
-        if command == CommandType.STOP and self._resume_at is not None:
-            self._resume_at = ''    # From the start, as after any other stop
+        if command == CommandType.STOP:     # From the start then
+            self._start_at = None
+            if self._resume_at is not None:
+                self._resume_at = ''
         try:
             self._reach_leader()
             if command == CommandType.PAUSE:
@@ -907,6 +921,21 @@ class PlaybackController:
         """This speaker leads the zone of the last run, or what is there of it"""
         self.command_queue.put(Command(CommandType._ZONE_FOUND, data={'speaker': speaker}))
 
+    def needs_speaker(self) -> bool:
+        """True until the first speaker is found"""
+        return isinstance(self.sonos, NoSpeaker)
+
+    def waits_for_speaker(self) -> bool:
+        """True if music starts by itself when the first speaker is found"""
+        return self.needs_speaker() and self._has_music() and bool(self._going_on or self.state == "PLAYING")
+
+    def _has_music(self) -> bool:
+        return bool(self.playing or self.musicqueue)
+
+    def speaker_found(self, speaker):
+        """There was no speaker at all, and this one can be used. It is not of the zone of the last run."""
+        self.command_queue.put(Command(CommandType._SPEAKER_FOUND, data={'speaker': speaker}))
+
     @changes_transport
     def _handle_restore(self, data: Dict):
         """Bring back the queue. Music that was playing waits for _go_on()."""
@@ -935,19 +964,31 @@ class PlaybackController:
         if not self._last_zone or data['speaker'] is self.sonos and not self._zone_missing:
             return
         self._zone_missing = False
+        self._start_in(data['speaker'])
+
+    def _handle_speaker_found(self, data: Dict):
+        """Use the first speaker that answers"""
+        if not self.needs_speaker():
+            return
+        if self._last_zone and self.state == "PLAYING":
+            return      # What waits to be played is for the room of the last run, so it must not start in another one
+        self._start_in(data['speaker'])
+
+    def _start_in(self, speaker):
+        """Use another zone, where nothing of ours plays yet"""
         with self._keeper.lock:     # Not in the middle of a check of the other zone
             self._epoch += 2        # What the monitor sees there now does not count
-            self._use_speaker(data['speaker'])
+            self._use_speaker(speaker)
             self._keeper.reset()
 
     def _wait_to_go_on(self):
         """Called all the time by the controller thread: let music go on after a restart, as soon as that is possible."""
-        if not self._going_on:
+        if not self._going_on or not self._has_music():
             return
         if not self._memory.time_left(self._going_on):
             log.info("Queue: the music was away for too long to go on by itself")
             self._going_on = None
-        elif not self._zone_missing and time.monotonic() >= self._go_on_at:
+        elif not self._zone_missing and not self.needs_speaker() and time.monotonic() >= self._go_on_at:
             self._go_on_at = time.monotonic() + self.GO_ON_RETRY
             self._go_on()
 
@@ -994,8 +1035,8 @@ class PlaybackController:
             (False if someone paused the speaker, plays something else or leads the zone from another room, position of the song)
         """
         self._reach_leader(follow=False)
-        if self.sonos.uid not in self._last_zone:
-            return False, position
+        if self._last_zone and self.sonos.uid not in self._last_zone:
+            return False, position      # Without a last zone, there was no speaker yet
         state = self.sonos.get_current_transport_info()['current_transport_state']
         track = self.sonos.get_current_track_info()
 
@@ -1024,15 +1065,18 @@ class PlaybackController:
         songs = self.musicqueue
         if self._unfetched:     # They wait for another try, and with repeat they are in the queue as well
             songs = list({id(song): song for song in self._unfetched + songs}.values())
-        position = self._position if self.state != "STOPPED" else None
+        playing, position = self.playing, self._position if self.state != "STOPPED" else None
         if self._resume_at is not None:
             position = self._resume_at
+        if self._start_at and songs and songs[0] is self._start_at[0]:
+            # For the next run it is the current song again, and with repeat it also comes back at the end
+            (playing, position), songs = self._start_at, songs[1:] + (songs[:1] if self.repeat else [])
         # What waits is still the same for the next run
         state = "PLAYING" if self._going_on else self.state
         speaker, members = None, self._last_zone
         if not members:     # Copying the dict is atomic, while its lock can be taken for seconds
             speaker, members = self.sonos, tuple(dict.fromkeys([*self._keeper.members.copy(), *self._keeper.expected]))
-        self._memory.note(self.playing, songs, state, self.repeat, self.shuffle, position or '',
+        self._memory.note(playing, songs, state, self.repeat, self.shuffle, position or '',
                           speaker, members, self._going_on, self._epoch)
 
     # ========================================================================
