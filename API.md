@@ -392,7 +392,7 @@ Disconnect from current Sonos speaker.
 Set volume to specific level (0-100).
 
 **Parameters:**
-- `level` - Volume level (0-100)
+- `level` - Volume level (0-100), `up`, `down` or `mute`
 
 **Example:** `/volume/50`
 
@@ -400,6 +400,8 @@ Set volume to specific level (0-100).
 ```json
 {"Response": "OK"}
 ```
+
+Any other level changes nothing and returns an `Error`.
 
 #### GET /volumeup
 Increase volume by 1.
@@ -815,6 +817,8 @@ Set volume for specific speaker.
 ```json
 {"Response": "OK"}
 ```
+
+Any other level changes nothing and returns an `Error`.
 
 ---
 

@@ -524,9 +524,19 @@ def test_playlist_is_shuffled(server, media, get, monkeypatch):
 
 
 def test_volume_of_one_speaker(server, get):
-    for wanted, volume in (('20', 20), ('up', 21), ('down', 20), ('x', 20), ('mute', 0)):
+    for wanted, volume in (('20', 20), ('up', 21), ('down', 20), ('mute', 0)):
         assert get(f'/speaker_vol/192.168.1.100/{wanted}') == {'Response': 'OK'}
         assert server.sonos.volume == volume
+
+
+@pytest.mark.parametrize('address', ['/volume/', '/speaker_vol/192.168.1.100/'])
+def test_a_volume_that_does_not_exist_changes_nothing(server, get, address):
+    before = get('/state')['volume']
+    for wanted in ('abc', '-1', '2.5', ''):
+        assert get(address + wanted) == {'Error': 'The volume must be a number, up, down or mute'}
+    get('/volume/up')       # The controller works in order: the others would have come first
+    wait_for(lambda: get('/state')['volume'] != before)
+    assert get('/state')['volume'] == before + 1
 
 
 def test_missing_playlist_folder_leaves_the_albums(server, get, monkeypatch):

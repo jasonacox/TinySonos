@@ -34,7 +34,7 @@ Today, another website that is open in a browser on your network can control pla
 ### 🔧 Under the Hood
 - **Python 3.13 in the container.** Python 3.10 does not get security fixes any more. It still works if you run TinySonos without Docker.
 - **The same packages in every build.** `requirements.txt` has exact versions, the ones of v0.8.0. Those for the tests moved to `requirements-dev.txt` and are not in the container any more.
-- The API has one function for each address instead of a very long one. Addresses that do not exist now get the status `404`, and errors of a speaker `500` instead of a closed connection.
+- The API has one function for each address instead of a very long one. Addresses that do not exist now get the status `404`, and errors of a speaker `500` instead of a closed connection. A volume that does not exist, such as `/volume/abc`, returns an error instead of "OK".
 - [AGENTS.md](AGENTS.md) starts with the principles for every change.
 - Removed two old test pages, `/old.html` and `/test.html`.
 

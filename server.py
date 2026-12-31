@@ -636,6 +636,7 @@ class Answer:
         self.content, self.content_type, self.status, self.cache = content, content_type, status, cache
 
 OK = {"Response": "OK"}
+BAD_VOLUME = {"Error": "The volume must be a number, up, down or mute"}
 NOT_FOUND = Answer(b'404 Error', 'text/plain', 404)
 
 def answer_get(address):
@@ -764,6 +765,8 @@ def set_volume(wanted):
         adapter.enqueue_set_volume(0)
     elif level.isdigit():
         adapter.enqueue_set_volume(int(level))
+    else:
+        return BAD_VOLUME
     return OK
 
 @get('/disconnect')
@@ -901,6 +904,8 @@ def set_speaker_volume(wanted):
         speaker.volume = 0
     elif level.isdigit():
         speaker.volume = int(level)
+    else:
+        return BAD_VOLUME
     return OK
 
 @get('/setzone/')
