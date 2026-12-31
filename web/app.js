@@ -220,12 +220,21 @@ function typeDigit(key) {
 
 let failures = 0;
 function reachable(ok) {
+    if (ok && failures > 1) { loadState(); loadRooms(); }     // Another room may have been chosen meanwhile
     failures = ok ? 0 : failures + 1;
-    if (failures === 0) { $('banner').hidden = true; return; }
+    if (failures === 0) return showBanner('');
     if (failures < 2) return;
-    api('queuedepth').then(() => 'The speakers are not answering. Looking for them\u2026',
+    if (state.zone === null && failures % 5 === 2) loadRooms();
+    api('queuedepth').then(() => state.zone !== null ? 'The speakers are not answering. Looking for them\u2026'
+        : rooms.length ? `Your speakers are not answering yet. ${state.waiting ? 'The music starts when they do. ' : ''}To play in another room, choose it in Rooms.`
+        : `No speakers found yet. Check that they have power and are on the same network as TinySonos.${state.waiting ? ' The music starts when your speaker is found.' : ''}`,
                            () => 'TinySonos is not answering. Trying again\u2026')
-        .then(text => { $('banner').textContent = text; $('banner').hidden = failures === 0; });
+        .then(text => { if (failures) showBanner(text); });
+}
+function showBanner(text) {
+    $('banner').textContent = text;
+    $('banner').hidden = !text;
+    document.documentElement.style.setProperty('--banner', $('banner').offsetHeight + 'px');
 }
 
 // ---------------------------------------------------------------------------
@@ -317,7 +326,7 @@ function loadNow() {
 
 function loadState() {
     return api('state').then(data => {
-        const volume = settling(volumeTouched) ? state.volume : data.volume;
+        const volume = settling(volumeTouched) || data.volume === null ? state.volume : data.volume;   // null without a speaker
         Object.assign(state, data, {volume: volume});
         showNow();
         showVolume();

@@ -29,20 +29,20 @@ import threading
 import time
 import logging
 import io
+import itertools
 import json
 import requests
 import resource
 import sys
 import socket
 import os
+import queue
 import random
 import re
-from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
-from socketserver import ThreadingMixIn 
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import ThreadingMixIn
 from RangeHTTPServer import RangeRequestHandler  # type: ignore
-from queue import Empty
 from urllib.parse import parse_qs, urlsplit
-from soco.events import event_listener
 import soco # type: ignore
 
 from src.changes import ChangeError, FileError, plain_text
@@ -53,7 +53,7 @@ from src.playlists import Playlists, PlaylistError, find_m3u, list_m3u, read_m3u
 from src.search import SongIndex
 from src.uploads import MAX_SONG, RESERVE, Uploads
 
-BUILD = "0.8.0"  # The queue stays after a restart
+BUILD = "0.8.1"
 
 # Defaults
 APIPORT = 8001
@@ -150,13 +150,7 @@ serverstats['timeout'] = 0
 serverstats['api'] = {}
 serverstats['ts'] = int(time.time())         # Timestamp for Now
 serverstats['start'] = int(time.time())      # Timestamp for Start 
-musicqueue = []     # Jukebox queue of music files
-zone = None         # Zone to use
-state = None
-repeat = False
-shuffle = True
-stop = False
-playing = {}        # Current song
+zone = None         # Address of the speaker that was chosen. None until one is found.
 
 # Global Song Metabase
 db = {}
@@ -174,18 +168,10 @@ song_index = SongIndex({})
 running = True
 
 # SSE (Server-Sent Events) Support
-import queue
 sse_clients = []  # List of SSE client queues
-sse_state = {
-    'last_track': None,
-    'last_state': None,
-    'last_volume': None,
-    'last_speakers': None,
-    'last_queue_depth': 0
-}
 
 # Set up Sonos
-from src.discovery import discover_speakers, find_coordinator, find_zone
+from src.discovery import NoSpeaker, discover_speakers, find_coordinator, find_zone
 from src.memory import QueueMemory
 from src.zone import reachable as speaker_reachable
 queue_memory = QueueMemory(find_datapath, lambda: "http://%s:%d" % (MEDIAHOST, MEDIAPORT))
@@ -193,12 +179,11 @@ queue_memory = QueueMemory(find_datapath, lambda: "http://%s:%d" % (MEDIAHOST, M
 last_zone = queue_memory.load().zone
 sonos = find_zone(last_zone)
 zone_missing = bool(last_zone) and sonos is None
-sonos = sonos or find_coordinator()
-if sonos is None:
-    log.error("No Sonos speakers found on the network - is a speaker powered on "
-              "and on the same subnet as TinySonos?")
-    sys.exit(1)
+sonos = sonos or find_coordinator() or NoSpeaker()
 zone = sonos.ip_address
+if zone is None:
+    log.error("No Sonos speakers found on the network yet, looking for one - is a speaker "
+              "powered on and on the same subnet as TinySonos?")
 
 # Initialize controller architecture
 from src.controller import PlaybackController
@@ -246,16 +231,6 @@ log.info("=" * 60)
 
 # Helpful Functions
 
-def formatreturn(value):
-    if value is None:
-        result = {"status": "OK"}
-    elif type(value) is dict:
-        result = value
-    else:
-        result = {"status": value}
-    return(json.dumps(result))
-
-
 def get_static(web_root, fpath):
     """Return static file with content type"""
     if fpath.split('?')[0] == "/":
@@ -276,13 +251,19 @@ def get_static(web_root, fpath):
             return f.read(), ftype
     return None, None
 
-def detect_ip_address():
-    """Return the local ip-address"""
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.connect(("8.8.8.8", 80))
-    ip_address = s.getsockname()[0]
-    s.close()
-    return ip_address
+def detect_ip_address(interval=5):
+    """Return the local ip-address. Waits for the network, which can start later than TinySonos."""
+    told = False
+    while True:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("8.8.8.8", 80))
+                return s.getsockname()[0]
+        except OSError as e:
+            if not told:
+                log.warning(f"Waiting for the network ({e}). If it has no way to the internet, set MEDIAHOST.")
+                told = True
+            time.sleep(interval)
 
 def use_plex_export():
     """
@@ -628,11 +609,436 @@ PLAYLIST_CHANGES = {
 }
 
 
+# GET requests
+#
+# Each address has a function. What it returns is sent as JSON, or it returns
+# an Answer. Those of an address that ends with / get the rest of the address.
+
+GET, GET_BELOW, GET_ADDING = {}, {}, {}
+
+def get(address):
+    """Answer requests for this address, or for everything below it if it ends with /"""
+    def register(action):
+        (GET_BELOW if address.endswith('/') else GET)[address] = action
+        return action
+    return register
+
+def get_adding(address):
+    """The same for an address that adds music. It also gets when: 'now', 'next' or None for the end of the queue."""
+    def register(action):
+        GET_ADDING[address] = action
+        return action
+    return register
+
+class Answer:
+    """Something else than JSON with status 200"""
+    def __init__(self, content, content_type, status=200, cache=None):
+        self.content, self.content_type, self.status, self.cache = content, content_type, status, cache
+
+OK = {"Response": "OK"}
+BAD_VOLUME = {"Error": "The volume must be a number, up, down or mute"}
+NOT_FOUND = Answer(b'404 Error', 'text/plain', 404)
+
+def answer_get(address):
+    """Returns what to send for a GET request"""
+    cover = re.match(r'/album-art/(\d+)\.png$', address)
+    if cover:
+        # Album covers, also from the media server. The web page reads their
+        # colors, which browsers only allow for images from its own server.
+        content, content_type = album_cover(cover.group(1)) or (b'', 'image/png')
+        return Answer(content, content_type, cache='max-age=86400' if content else 'no-store')
+    # Paths that add music can end with ?when=now or ?when=next
+    option = re.search(r'\?when=(now|next)$', address)
+    path = address[:option.start()] if option else address
+    if path in GET:
+        return GET[path]()
+    for start, action in GET_BELOW.items():
+        if path.startswith(start):
+            return action(path[len(start):])
+    for start, action in GET_ADDING.items():
+        if path.startswith(start):
+            return action(path[len(start):], option and option.group(1))
+    # First check to see if song metabase has changed and load
+    load_db()
+    content, content_type = get_static(web_root, address)
+    # New page after an update
+    return Answer(content, content_type, cache='no-cache') if content else NOT_FOUND
+
+# What is playing
+
+def leader():
+    """The speaker that leads the zone now. The controller only follows changes while it plays."""
+    return sonos if zone is None else soco.SoCo(zone).group.coordinator
+
+@get('/current')
+def current_track():
+    """What the speaker is playing, also if it is not from TinySonos"""
+    try:
+        speaker = leader()
+        track = speaker.get_current_track_info().copy()
+        track['state'] = speaker.get_current_transport_info()['current_transport_state']
+        return track
+    except Exception as e:
+        if zone is not None:
+            log.warning(f"Timeout getting current track info: {e}")
+        return {"title": "", "artist": "", "album": "", "position": "0:00:00", "duration": "0:00:00", "state": "STOPPED"}
+
+@get('/location')
+def location():
+    """The same, with the state of the controller"""
+    speaker = leader()
+    track = speaker.get_current_track_info()
+    track['sonos_state'] = speaker.get_current_transport_info()['current_transport_state']
+    full_state = adapter.get_full_state()
+    track['state'] = full_state['state']
+    # Use controller's album_art if we're managing playback
+    # Otherwise keep Sonos's album_art (for external sources like Alexa, Apple Music)
+    if full_state['playing'] and 'album_art' in full_state['playing']:
+        track['album_art'] = full_state['playing']['album_art']
+    return track
+
+@get('/state')
+def playback_state():
+    full_state = adapter.get_full_state()
+    return {
+        'state': full_state['state'],
+        'zone': zone,
+        'repeat': full_state['repeat'],
+        'shuffle': full_state['shuffle'],
+        'volume': None if zone is None else sonos.group.volume,
+        'waiting': controller.waits_for_speaker()
+    }
+
+@get('/playing')
+def current_song():
+    return adapter.get_playing_copy()
+
+@get('/queuedepth')
+def queue_depth():
+    return {"queuedepth": len(adapter.get_queue_copy())}
+
+@get('/stats')
+def stats():
+    serverstats['ts'] = int(time.time())
+    serverstats['mem'] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    serverstats['controller'] = controller.get_stats()
+    return serverstats
+
+# Playback. The controller carries these out one after the other.
+
+def get_command(address, name):
+    """An address that only sends a command to the controller"""
+    @get(address)
+    def send():
+        getattr(adapter, name)()
+        return OK
+
+get_command('/play', 'enqueue_play')
+get_command('/pause', 'enqueue_pause')
+get_command('/stop', 'enqueue_stop')
+get_command('/next', 'enqueue_next')
+get_command('/prev', 'enqueue_prev')
+get_command('/volumeup', 'enqueue_volume_up')
+get_command('/volumedown', 'enqueue_volume_down')
+get_command('/toggle/repeat', 'enqueue_toggle_repeat')
+get_command('/toggle/shuffle', 'enqueue_toggle_shuffle')
+get_command('/queue/clear', 'enqueue_clear_queue')
+get_command('/queue/undo', 'enqueue_queue_undo')
+
+@get('/seek/')
+def seek(wanted):
+    """Go to a position in the current song, in seconds"""
+    match = re.match(r'(\d{1,6})(?:/(\d+))?$', wanted)
+    if not match:
+        return {"Error": "The position must be a number of seconds"}
+    adapter.enqueue_seek(int(match.group(1)), int(match.group(2)) if match.group(2) else None)
+    return OK
+
+@get('/volume/')
+def set_volume(wanted):
+    level = wanted.split('/')[0]
+    if level == "up":
+        adapter.enqueue_volume_up()
+    elif level == "down":
+        adapter.enqueue_volume_down()
+    elif level == "mute":
+        adapter.enqueue_set_volume(0)
+    elif level.isdigit():
+        adapter.enqueue_set_volume(int(level))
+    else:
+        return BAD_VOLUME
+    return OK
+
+@get('/disconnect')
+def disconnect():
+    """Disconnect from external music sources by stopping and clearing the queue of the speaker"""
+    try:
+        speaker = leader()
+        speaker.stop()
+        speaker.clear_queue()
+    except Exception as e:
+        log.debug(f"Disconnect: {e}")
+    return OK
+
+# The queue
+
+@get('/queue')
+def show_queue():
+    return adapter.get_queue_copy()
+
+@get('/queue/undo/')
+def undo_removal(qid):
+    if not re.match(r'\d+$', qid):
+        return NOT_FOUND
+    adapter.enqueue_queue_undo(int(qid))
+    return OK
+
+def edit_queue(match, edit):
+    """Edit one song of the queue, named by its qid"""
+    qid = int(match.group(1)) if match else None
+    if qid is None or not any(song.get('qid') == qid for song in adapter.get_queue_copy()):
+        return {"Error": "This song is not in the queue"}
+    edit(qid)
+    return OK
+
+@get('/queue/remove/')
+def remove_from_queue(qid):
+    return edit_queue(re.match(r'(\d+)$', qid), adapter.enqueue_queue_remove)
+
+@get('/queue/play/')
+def play_from_queue(qid):
+    return edit_queue(re.match(r'(\d+)$', qid), adapter.enqueue_queue_play)
+
+@get('/queue/move/')
+def move_in_queue(wanted):
+    match = re.match(r'(\d+)/(\d+)$', wanted)
+    return edit_queue(match, lambda qid: adapter.enqueue_queue_move(qid, int(match.group(2))))
+
+# Adding music
+
+@get_adding('/playlist/')
+def add_playlist(file, when):
+    songs = read_playlist(requests.utils.unquote(file))
+    if songs is None:
+        return {"Error": "Playlist not found"}
+    if adapter.shuffle:
+        random.shuffle(songs)
+    adapter.enqueue_add_songs([song_for_queue(song) for song in songs], when)
+    return {"Response": "Added {} Songs".format(len(songs))}
+
+@get_adding('/addsong/')
+def add_song(key, when):
+    song = library_song(key)
+    if song is None:
+        return {"Error": f"Song {key} not found"}
+    adapter.enqueue_add_songs([song], when)
+    return {"Response": "Added 1 Song"}
+
+@get_adding('/playfile/')
+def add_file(path, when):
+    """Add a file of the media server, by its path"""
+    adapter.enqueue_add_songs([{'path': "http://%s:%d/%s" % (MEDIAHOST, MEDIAPORT, path)}], when)
+    return {"Response": "Added 1 Song"}
+
+@get_adding('/albumadd/')
+def add_album(key, when):
+    found = album(key)
+    if found is None:
+        return None
+    adapter.enqueue_add_album(key, when)
+    return {"Response": "Added %d Songs" % len(found["tracks"])}
+
+# Speakers
+
+@get('/speakers')
+def speakers():
+    """All speakers by name, and which of them play our music"""
+    members = [] if zone is None else soco.SoCo(zone).group.members
+    found = {}
+    for speaker in discover_speakers():
+        found[speaker.player_name] = {
+            "ip": speaker.ip_address,
+            "coordinator": speaker.group.coordinator == speaker,
+            "state": speaker in members,
+            "volume": speaker.volume,
+        }
+    return found
+
+@get('/speaker_join/')
+def join_speaker(ip):
+    """Add a speaker to the zone"""
+    if zone is None:
+        return set_zone(ip)     # The first one
+    try:
+        coordinator, speaker = leader(), soco.SoCo(ip)
+        if speaker.ip_address != coordinator.ip_address:    # It can not join itself
+            speaker.join(coordinator)
+        log.info(f"Speaker {speaker.player_name} joined the group of {coordinator.player_name}")
+        return {"Response": f"Speaker {speaker.player_name} joined group"}
+    except Exception as e:
+        log.exception(f"Error joining speaker {ip}")
+        return {"Response": f"Error: {e}"}
+
+@get('/speaker_unjoin/')
+def unjoin_speaker(ip):
+    """Remove a speaker from its group"""
+    try:
+        speaker = soco.SoCo(ip)
+        speaker.unjoin()
+        log.info(f"Speaker {speaker.player_name} left its group")
+        return {"Response": f"Speaker {speaker.player_name} left group"}
+    except Exception as e:
+        log.exception(f"Error removing speaker {ip} from its group")
+        return {"Response": f"Error: {e}"}
+
+@get('/speaker_vol/')
+def set_speaker_volume(wanted):
+    """Set the volume of one speaker"""
+    ip, level = wanted.split('/')
+    speaker = soco.SoCo(ip)
+    if level == "up":
+        speaker.volume += 1
+    elif level == "down":
+        speaker.volume -= 1
+    elif level == "mute":
+        speaker.volume = 0
+    elif level.isdigit():
+        speaker.volume = int(level)
+    else:
+        return BAD_VOLUME
+    return OK
+
+@get('/setzone/')
+def set_zone(ip):
+    """Play on another speaker and its group. The controller moves the music."""
+    global zone, sonos
+    try:
+        speaker = soco.SoCo(ip)
+        if not speaker_reachable(speaker):
+            raise ConnectionError(f"{ip} does not answer")
+        sonos, zone = speaker.group.coordinator, ip
+        adapter.enqueue_switch_zone(zone)
+        log.info(f"Switched coordinator to {zone} ({sonos.player_name})")
+        return {"Response": "OK", "coordinator": zone, "name": sonos.player_name}
+    except Exception as e:
+        log.error(f"Failed to switch to zone {ip}: {e}")
+        return {"Error": str(e)}
+
+@get('/rescan')
+def rescan():
+    """Look for speakers again. The zone only changes if it no longer answers."""
+    global zone, sonos
+    if zone is None:
+        look_for_first_speaker()
+    elif not speaker_reachable(sonos):
+        coordinator = find_coordinator()
+        if coordinator is not None:
+            sonos, zone = coordinator, coordinator.ip_address
+            adapter.enqueue_switch_zone(zone)
+    return {"Response": "OK", "zone": zone}
+
+@get('/sonos')
+def sonos_ids():
+    return {'household_id': sonos.household_id, 'uid': sonos.uid}
+
+# Playlists
+
+@get('/listm3u')
+@get('/playlists')
+def playlist_names():
+    return sorted(set(playlists.names() + list_m3u(M3UPATH)))
+
+@get('/playlists/status')
+def playlist_status():
+    """All playlists, and whether they can be changed"""
+    own = set(playlists.files())
+    problem = playlists.problem() if pin.valid else "The PIN must have 4 to 12 digits."
+    return {"playlists": [{"file": file, "editable": file in own and not problem} for file in playlist_names()],
+            "editing": not problem, "problem": problem, "pin": pin.needed}
+
+@get('/playlists/show/')
+def show_playlist(file):
+    """One playlist, with what the page needs to change it"""
+    file = requests.utils.unquote(file)
+    try:
+        if file in playlists.files():
+            shown = {**playlists.read(file), "editable": pin.valid}
+        else:
+            path = find_playlist(file)
+            if not path:
+                return {"Error": "Playlist not found"}
+            shown = {"songs": read_m3u(path, MEDIAPATH), "editable": False}
+    except (PlaylistError, OSError) as e:
+        log.warning(f"Playlist not read: {e}")
+        return {"Error": "The playlist could not be read"}
+    shown["songs"] = [with_current_names(song) for song in shown["songs"]]
+    for song in shown["songs"]:
+        song["known"] = str(song["skey"]) in db_songkey
+    return shown
+
+@get('/showplaylist/')
+def playlist_songs(file):
+    songs = read_playlist(requests.utils.unquote(file))
+    return {"Error": "Playlist not found"} if songs is None else songs
+
+# The library
+
+@get('/albumlist/')
+def album_list(start):
+    """Albums whose title starts like this"""
+    load_db()  # Pages stay open for days: notice new album data
+    return [{"key": key, **{field: album[field] for field in ("title", "thumbfile", "artist", "added")},
+             "tracks": len(album["tracks"])}
+            for title, key, album in current_albums(db_albums) if title.lower().startswith(start.lower())]
+
+@get('/search/')
+def search(wanted):
+    """Find songs by title and artist"""
+    load_db()
+    songs, total = song_index.search(requests.utils.unquote(wanted))
+    return {"songs": songs, "total": total}
+
+@get('/album/')
+def album(key):
+    return db.get(key) if key.isdigit() else None
+
+def with_song_count(albums):
+    return [{**album, "key": key, "songs": len(album["tracks"])} for _, key, album in albums]
+
+@get('/albums/recent')
+def recent_albums():
+    """The last 50 albums that were added"""
+    return with_song_count(itertools.islice(current_albums({when: [key] for when, key in db_added.items()}), 50))
+
+@get('/albums/all')
+def all_albums():
+    return with_song_count(current_albums(db_albums))
+
+@get('/db')
+def whole_library():
+    return db
+
+@get('/library')
+def show_library_status():
+    return library_status()
+
+@get('/music/status')
+def show_music_status():
+    return {**music_status(), "pin": pin.needed}
+
+@get('/loaddb')
+def reload_library():
+    global db_filetime
+    db_filetime = 0
+    load_db()
+    music_folder.rescan()  # In its own time; the event library_changed tells when it is done
+    return {"Response": "DB Loaded: %d albums, %d songs, %d artists" % (len(db_albums), len(db_songs), len(db_artists))}
+
+
 # Handlers
 
 class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
-    pass
 
 ## MEDIA Server Handler
 
@@ -815,485 +1221,59 @@ class apihandler(BaseHTTPRequestHandler):
         return result
 
     def do_GET(self):
-        global musicqueue, zone, sonos, shuffle, repeat, state, stop, playing
-        global db, db_added, db_albums, db_artists, db_songs, db_songkey, db_filetime
-        global controller, adapter, serverstats
-        self.send_response(200)
-        message = json.dumps({"Response": "OK"})
-        contenttype = 'application/json'
-        
-        # SSE Endpoint - Server-Sent Events for real-time updates
         if self.path == '/events':
-            self.send_header('Content-Type', 'text/event-stream')
-            self.send_header('Cache-Control', 'no-cache')
-            self.send_header('Connection', 'keep-alive')
-            self.send_header('Access-Control-Allow-Origin', '*')
-            self.end_headers()
-            
-            # Create a queue for this client
-            client_queue = queue.Queue()
-            sse_clients.append(client_queue)
-            log.info(f"SSE: New client connected, total clients: {len(sse_clients)}")
-            
-            try:
-                # Send initial connection event
-                self.wfile.write(b'event: connected\n')
-                self.wfile.write(b'data: {"status": "connected"}\n\n')
-                self.wfile.flush()
-                
-                # Stream events to this client
-                while running:
-                    try:
-                        # Wait for events with timeout to allow checking running flag
-                        event = client_queue.get(timeout=1.0)
-                        self.wfile.write(f'event: {event["type"]}\n'.encode('utf-8'))
-                        self.wfile.write(f'data: {json.dumps(event["data"])}\n\n'.encode('utf-8'))
-                        self.wfile.flush()
-                    except queue.Empty:
-                        # Send keepalive comment every second
-                        self.wfile.write(b': keepalive\n\n')
-                        self.wfile.flush()
-                    except (BrokenPipeError, ConnectionResetError):
-                        log.info("SSE: Client disconnected")
-                        break
-            except Exception as e:
-                log.warning(f"SSE: Connection error: {e}")
-            finally:
-                # Remove client queue when connection closes
-                if client_queue in sse_clients:
-                    sse_clients.remove(client_queue)
-                log.info(f"SSE: Client removed, remaining clients: {len(sse_clients)}")
-            return
-            
-        cover = re.match(r'/album-art/(\d+)\.png$', self.path)
-        if cover:
-            # Album covers, also from the media server. The web page reads their
-            # colors, which browsers only allow for images from its own server.
-            fcontent, ftype = album_cover(cover.group(1)) or (b'', 'image/png')
-            self.send_header('Content-type', ftype)
-            self.send_header('Content-Length', str(len(fcontent)))
-            self.send_header('Cache-Control', 'max-age=86400' if fcontent else 'no-store')
-            self.end_headers()
-            self.wfile.write(fcontent)
-            return
-
-        # Paths that add music can end with ?when=now or ?when=next
-        when = None
-        option = re.search(r'\?when=(now|next)$', self.path)
-        if option:
-            when = option.group(1)
-            self.path = self.path[:option.start()]
-
-        if self.path== '/current':
-            # What is currently playing
-            try:
-                sonos = soco.SoCo(zone).group.coordinator
-                c = sonos.get_current_track_info().copy()
-                state = sonos.get_current_transport_info()['current_transport_state']
-                c['state'] = state
-                if 'album_art' in playing:
-                    c['album_art2'] = playing['album_art']
-                message = json.dumps(c)
-            except Exception as e:
-                logging.warning(f"Timeout getting current track info: {e}")
-                message = json.dumps({"title": "", "artist": "", "album": "", "position": "0:00:00", "duration": "0:00:00", "state": "STOPPED"})
-        elif self.path == '/location':
-            # Give location in song
-            c = sonos.get_current_track_info()
-            
-            # Get actual Sonos hardware state
-            sonos_transport_state = sonos.get_current_transport_info()['current_transport_state']
-            c['sonos_state'] = sonos_transport_state
-            
-            # Override state and album_art with controller data
-            full_state = adapter.get_full_state()
-            c['state'] = full_state['state']
-            # Use controller's album_art if we're managing playback
-            # Otherwise keep Sonos's album_art (for external sources like Alexa, Apple Music)
-            if full_state['playing'] and 'album_art' in full_state['playing']:
-                c['album_art'] = full_state['playing']['album_art']
-            
-            message = json.dumps(c)
-        elif self.path == '/queuedepth':
-            # Give queue depth
-            message = json.dumps({"queuedepth": len(adapter.get_queue_copy())})
-        elif self.path== '/state':
-            # Get state from controller
-            full_state = adapter.get_full_state()
-            s = {
-                'state': full_state['state'],
-                'zone': zone,
-                'repeat': full_state['repeat'],
-                'shuffle': full_state['shuffle'],
-                'volume': sonos.group.volume
-            }
-            message = json.dumps(s)
-        elif self.path == '/speakers':
-            # List of Sonos Speakers
-            log.debug("speakers: Getting speaker list")
-            if zone is None:
-                log.warning("speakers: Zone is None, discovering speakers")
-                coordinator = find_coordinator()
-                if coordinator is not None:
-                    sonos = coordinator
-                    zone = sonos.ip_address
-                    log.info(f"speakers: Set zone to {zone}")
-            
-            speakers = {}
-            discovered = discover_speakers()
-            log.debug(f"speakers: Found {len(discovered)} speakers")
-            current_zone = soco.SoCo(zone)
-            log.debug(f"speakers: Current zone coordinator: {current_zone.group.coordinator.player_name} at {current_zone.group.coordinator.ip_address}")
-            
-            for z in discovered:
-                log.debug(f"speakers: Processing speaker {z.player_name} at {z.ip_address}")
-                speakers[z.player_name] = {}
-                speakers[z.player_name]["ip"] = z.ip_address
-                speakers[z.player_name]["coordinator"] = soco.SoCo(z.ip_address).group.coordinator == soco.SoCo(z.ip_address)
-                # Check if this speaker is a member of the current zone's group
-                member = soco.SoCo(z.ip_address) in current_zone.group.members
-                speakers[z.player_name]["state"] = member
-                speakers[z.player_name]["volume"] = z.volume
-                log.debug(f"speakers: {z.player_name} - coordinator: {speakers[z.player_name]['coordinator']}, in_group: {member}, volume: {z.volume}")
-            
-            message = json.dumps(speakers)
-            log.debug(f"speakers: Returning {len(speakers)} speakers")
-        elif self.path.startswith('/speaker_join/'):
-            # Join a speaker to the coordinator's group
-            ip = self.path.split('/speaker_join/')[1]
-            log.info(f"speaker_join: Attempting to join speaker at {ip}")
-            try:
-                # Get the current coordinator
-                current_zone = soco.SoCo(zone)
-                log.info(f"speaker_join: Current zone: {zone}, Coordinator: {current_zone.group.coordinator.ip_address}")
-                coordinator = current_zone.group.coordinator
-                log.info(f"speaker_join: Coordinator player: {coordinator.player_name} at {coordinator.ip_address}")
-                
-                # Get the speaker to join
-                speaker = soco.SoCo(ip)
-                log.info(f"speaker_join: Target speaker: {speaker.player_name} at {ip}")
-                log.info(f"speaker_join: Target speaker current group: {speaker.group.coordinator.player_name}")
-                
-                # Join the coordinator's group
-                speaker.join(coordinator)
-                log.info(f"speaker_join: Successfully joined {speaker.player_name} to {coordinator.player_name}'s group")
-                message = json.dumps({"Response": f"Speaker {speaker.player_name} joined group"})
-            except Exception as e:
-                log.error(f"speaker_join: Error joining speaker at {ip}: {str(e)}")
-                log.error(f"speaker_join: Exception type: {type(e).__name__}")
-                import traceback
-                log.error(f"speaker_join: Traceback: {traceback.format_exc()}")
-                message = json.dumps({"Response": f"Error: {str(e)}"})
-        elif self.path.startswith('/speaker_unjoin/'):
-            # Remove a speaker from the group
-            ip = self.path.split('/speaker_unjoin/')[1]
-            log.info(f"speaker_unjoin: Attempting to remove speaker at {ip} from group")
-            try:
-                speaker = soco.SoCo(ip)
-                log.info(f"speaker_unjoin: Speaker: {speaker.player_name} at {ip}")
-                log.info(f"speaker_unjoin: Current group coordinator: {speaker.group.coordinator.player_name}")
-                speaker.unjoin()
-                log.info(f"speaker_unjoin: Successfully removed {speaker.player_name} from group")
-                message = json.dumps({"Response": f"Speaker {speaker.player_name} left group"})
-            except Exception as e:
-                log.error(f"speaker_unjoin: Error removing speaker at {ip}: {str(e)}")
-                log.error(f"speaker_unjoin: Exception type: {type(e).__name__}")
-                import traceback
-                log.error(f"speaker_unjoin: Traceback: {traceback.format_exc()}")
-                message = json.dumps({"Response": f"Error: {str(e)}"})
-        elif self.path.startswith('/speaker_vol/'):
-            # Set volume for a specific group
-            ip, updown = self.path.split('/speaker_vol/')[1].split('/')
-            if updown == "up":
-                vol = soco.SoCo(ip).volume + 1
-            elif updown == "down":
-                vol = soco.SoCo(ip).volume - 1
-            elif updown == "mute":
-                vol = 0
-            elif updown.isdigit():
-                vol = int(updown)
-            else:
-                vol = soco.SoCo(ip).volume
-            #soco.SoCo(ip).ramp_to_volume(int(vol))
-            soco.SoCo(ip).volume = int(vol)
-            message = json.dumps({"Response": "OK"})
-        elif self.path.startswith('/volume/'):
-            # Set volume - route through controller for proper queuing and SSE notification
-            updown = self.path.split('/volume/')[1].split('/')[0]
-            if updown == "up":
-                adapter.enqueue_volume_up()
-            elif updown == "down":
-                adapter.enqueue_volume_down()
-            elif updown == "mute":
-                adapter.enqueue_set_volume(0)
-            elif updown.isdigit():
-                adapter.enqueue_set_volume(int(updown))
-            message = json.dumps({"Response": "OK"})
-        elif self.path.startswith('/setzone/'):
-            new_zone = self.path.split('/setzone/')[1]
-            try:
-                speaker = soco.SoCo(new_zone)
-                if not speaker_reachable(speaker):
-                    raise ConnectionError(f"{new_zone} does not answer")
-                sonos = speaker.group.coordinator
-                zone = new_zone
-                # The controller moves the music
-                adapter.enqueue_switch_zone(zone)
-                log.info(f"Switched coordinator to {zone} ({sonos.player_name})")
-                message = json.dumps({"Response": "OK", "coordinator": zone, "name": sonos.player_name})
-            except Exception as e:
-                log.error(f"Failed to switch to zone {new_zone}: {e}")
-                message = json.dumps({"Error": str(e)})
-        elif self.path == '/stats':
-            # Give Internal Stats
-            serverstats['ts'] = int(time.time())
-            serverstats['mem'] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-            serverstats['controller'] = controller.get_stats()
-            
-            message = json.dumps(serverstats)
-        elif self.path == '/queue':
-            # Return current queue
-            message = json.dumps(adapter.get_queue_copy())
-        elif self.path == '/queue/clear':
-            # Clear current queue
-            adapter.enqueue_clear_queue()
-        elif re.match(r'/queue/undo(/\d+)?$', self.path):
-            qid = self.path.split('/')[3:]
-            adapter.enqueue_queue_undo(int(qid[0]) if qid else None)
-        elif re.match(r'/queue/(remove|play|move)/', self.path):
-            # Edit one song of the queue, named by its qid
-            edit = re.match(r'/queue/(?:(remove|play)/(\d+)|move/(\d+)/(\d+))$', self.path)
-            qid = int(edit.group(2) or edit.group(3)) if edit else None
-            if qid is None or not any(song.get('qid') == qid for song in adapter.get_queue_copy()):
-                message = json.dumps({"Error": "This song is not in the queue"})
-            elif edit.group(1) == 'remove':
-                adapter.enqueue_queue_remove(qid)
-            elif edit.group(1) == 'play':
-                adapter.enqueue_queue_play(qid)
-            else:
-                adapter.enqueue_queue_move(qid, int(edit.group(4)))
-        elif self.path.startswith('/seek/'):
-            # Go to a position in the current song, in seconds
-            wanted = re.match(r'/seek/(\d{1,6})(?:/(\d+))?$', self.path)
-            if wanted:
-                adapter.enqueue_seek(int(wanted.group(1)), int(wanted.group(2)) if wanted.group(2) else None)
-            else:
-                message = json.dumps({"Error": "The position must be a number of seconds"})
-        elif self.path== '/play':
-            adapter.enqueue_play()
-        elif self.path== '/pause':
-            adapter.enqueue_pause()
-        elif self.path== '/stop':
-            adapter.enqueue_stop()
-        elif self.path== '/disconnect':
-            # Disconnect from external music sources by stopping and clearing queue
-            try:
-                sonos.stop()
-                sonos.clear_queue()
-            except Exception as e:
-                log.debug(f"Disconnect: {e}")
-        elif self.path== '/volumeup':
-            adapter.enqueue_volume_up()
-        elif self.path== '/volumedown':
-            adapter.enqueue_volume_down()
-        elif self.path== '/next':
-            adapter.enqueue_next()
-        elif self.path== '/prev':
-            adapter.enqueue_prev()
-        elif self.path=='/toggle/repeat':
-            adapter.enqueue_toggle_repeat()
-        elif self.path=='/toggle/shuffle':
-            adapter.enqueue_toggle_shuffle()
-        elif self.path== '/rescan':
-            # Look for speakers again. The zone only changes if it no longer answers.
-            if not speaker_reachable(sonos):
-                coordinator = find_coordinator()
-                if coordinator is not None:
-                    sonos = coordinator
-                    zone = sonos.ip_address
-                    adapter.enqueue_switch_zone(zone)
-            message = json.dumps({"Response": "OK", "zone": zone})
-        elif self.path== '/sonos':
-            s = {}
-            s['household_id'] = sonos.household_id
-            s['uid'] = sonos.uid
-            message = json.dumps(s)
-        elif self.path=='/playing':
-            message = json.dumps(adapter.get_playing_copy())
-        elif self.path == '/listm3u' or self.path == '/playlists':
-            # Names of all playlist files
-            message = json.dumps(sorted(set(playlists.names() + list_m3u(M3UPATH))))
-        elif self.path == '/playlists/status':
-            # All playlists, and whether they can be changed
-            own, names = set(playlists.files()), set(playlists.names() + list_m3u(M3UPATH))
-            problem = playlists.problem() if pin.valid else "The PIN must have 4 to 12 digits."
-            message = json.dumps({"playlists": [{"file": file, "editable": file in own and not problem}
-                                                for file in sorted(names)],
-                                  "editing": not problem, "problem": problem, "pin": pin.needed})
-        elif self.path.startswith('/playlists/show/'):
-            # One playlist, with what the page needs to change it
-            playlistfile = requests.utils.unquote(self.path.split('/playlists/show/')[1])
-            try:
-                if playlistfile in playlists.files():
-                    shown = {**playlists.read(playlistfile), "editable": pin.valid}
-                    shown["songs"] = [with_current_names(song) for song in shown["songs"]]
-                else:
-                    path = find_playlist(playlistfile)
-                    shown = {"songs": list(map(with_current_names, read_m3u(path, MEDIAPATH))), "editable": False} if path else {"Error": "Playlist not found"}
-                for song in shown.get("songs", []):
-                    song["known"] = str(song["skey"]) in db_songkey
-                message = json.dumps(shown)
-            except (PlaylistError, OSError) as e:
-                log.warning(f"Playlist not read: {e}")
-                message = json.dumps({"Error": "The playlist could not be read"})
-        elif self.path.startswith('/showplaylist/'):
-            # Return full playlist payload - file specified in URI
-            playlistfile = self.path.split('/showplaylist/')[1]
-            playlistfile = requests.utils.unquote(playlistfile)
-            songs = read_playlist(playlistfile)
-            message = json.dumps({"Error": "Playlist not found"} if songs is None else songs)
-        elif self.path.startswith('/playlist/'):
-            # Load playlist into queue - file in URI
-            # TODO: Add title and other details
-            playlistfile = self.path.split('/playlist/')[1]
-            playlistfile = requests.utils.unquote(playlistfile)
-            found = read_playlist(playlistfile)
-            songs = found or []
-            
-            # Controller handles shuffle internally based on current setting
-            should_shuffle = adapter.shuffle
-            if should_shuffle:
-                random.shuffle(songs)
-            
-            formatted_songs = [song_for_queue(song) for song in songs]
-            adapter.enqueue_add_songs(formatted_songs, when)
-            message = json.dumps({"Response": "Added {} Songs".format(len(formatted_songs))} if found is not None
-                                 else {"Error": "Playlist not found"})
-        elif self.path.startswith('/addsong/'):
-            # Load single song into queue - key in URI
-            key = self.path.split('/addsong/')[1]
-            song = library_song(key)
-            if song is None:
-                message = json.dumps({"Error": f"Song {key} not found"})
-            else:
-                log.debug(song)
-                adapter.enqueue_add_songs([song], when)
-                message = json.dumps({"Response": "Added 1 Song"})
-        elif self.path.startswith('/playfile/'):
-            # Load single song into queue - file in URI
-            # TODO: Add other details
-            playfile = self.path.split('/playfile/')[1]
-            song = {}
-            #fn = requests.utils.unquote(self.path.split('/play_file/')[1])
-            log.debug("Add PlayFile: {}".format(playfile))
-            song['path'] = "http://%s:%d/%s" % (MEDIAHOST, MEDIAPORT, playfile)
-            
-            adapter.enqueue_add_songs([song], when)
-            
-            message = json.dumps({"Response": "Added 1 Song"})
-        # TODO
-        # elif self.path == '/select/albums':
-        elif self.path.startswith("/albumlist/"):
-            load_db()  # Pages stay open for days: notice new album data
-            album_sel = self.path.split('/albumlist/')[1]
-            albums = []
-            for item, key, album in current_albums(db_albums):
-                if album_sel != '' and (item[:len(album_sel)].lower() != album_sel.lower()):
-                    continue
-                a = {"key": key, **{field: album[field] for field in ("title", "thumbfile", "artist", "added")}}
-                a["tracks"] = len(album["tracks"])
-                albums.append(a)
-            message = json.dumps(albums)
-        elif self.path.startswith('/search/'):
-            # Find songs by title and artist
-            load_db()
-            songs, total = song_index.search(requests.utils.unquote(self.path.split('/search/', 1)[1]))
-            message = json.dumps({"songs": songs, "total": total})
-        elif self.path.startswith("/album/"):
-            album_id = self.path.split('/album/')[1]
-            if album_id.isdigit() and str(album_id) in db:
-                message = json.dumps(db[str(album_id)])
-            else:
-                message = json.dumps(None)
-        elif self.path == '/albums/recent':
-            # show last 50 recently added albums
-            albums = []
-            count = 0
-            for _, album_id, album in current_albums({when: [key] for when, key in db_added.items()}):
-                count += 1
-                if count > 50:
-                    break
-                album = dict(album)
-                album["key"] = album_id
-                album["songs"] = len(album["tracks"])
-                albums.append(album)
-            message = json.dumps(albums)
-        elif self.path == '/albums/all':
-            # show all albums
-            albums = []
-            for _, album_id, album in current_albums(db_albums):
-                albums.append({**album, "key": album_id, "songs": len(album["tracks"])})
-            message = json.dumps(albums)
-        elif self.path.startswith("/albumadd/"):
-            album_id = self.path.split('/albumadd/')[1]
-            if album_id.isdigit() and str(album_id) in db:
-                # Enqueue album via controller
-                adapter.enqueue_add_album(album_id, when)
-                # Get count from db for response
-                count = len(db[str(album_id)]["tracks"])
-                message = json.dumps({"Response": "Added %d Songs" % count})
-            else:
-                message = json.dumps(None)   
-        elif self.path == "/db":
-            message = json.dumps(db)  
-        elif self.path == "/music/status":
-            message = json.dumps({**music_status(), "pin": pin.needed})
-        elif self.path == "/library":
-            message = json.dumps(library_status())
-        elif self.path == "/loaddb":
-            db_filetime = 0
-            load_db()
-            music_folder.rescan()  # In its own time; the event library_changed tells when it is done
-            message = json.dumps({"Response": "DB Loaded: %d albums, %d songs, %d artists" % (len(db_albums), len(db_songs), len(db_artists))})
-        else:
-            # First check to see of song metabase has changed and load
-            load_db()
-            # Serve static assets from web root first, if found.
-            fcontent, ftype = get_static(web_root, self.path)
-            if fcontent:
-                self.send_header('Content-type','{}'.format(ftype))
-                self.send_header('Content-Length', str(len(fcontent)))
-                self.send_header('Cache-Control', 'no-cache')  # New page after an update
-                self.end_headers()
-                self.wfile.write(fcontent)
-                return
-            else:
-                message = "404 Error"
-                log.debug("404 Error: ",self.path)
-
-        # Counts 
-        if "Error" in message:
-            serverstats['errors'] = serverstats['errors'] + 1
-        serverstats['gets'] = serverstats['gets'] + 1
-        """
-        # Count all API calls
-        if self.path in serverstats['api']:
-            serverstats['api'][self.path] += 1
-        else:
-            serverstats['api'][self.path] = 1
-        """
-        # Send headers and payload
-        self.send_header('Content-type',contenttype)
-        self.send_header('Content-Length', str(len(message)))
-        self.end_headers()
+            return self.stream_events()
         try:
-            # try to send payload
-            self.wfile.write(bytes(message, "utf8"))
-        except Exception as e:
-            # if it fails, log error and continue
-            log.debug("Error sending payload: {}".format(e))
-            pass
-        
+            answer = answer_get(self.path)
+        except Exception as e:      # Mostly a speaker that does not answer
+            log.warning(f"Error in {self.path}: {type(e).__name__} {e}")
+            answer = Answer(b'500 Error', 'text/plain', 500)
+        if not isinstance(answer, Answer):
+            failed = isinstance(answer, dict) and ("Error" in answer or str(answer.get("Response")).startswith("Error"))
+            answer = Answer(json.dumps(answer).encode(), 'application/json')
+        else:
+            failed = answer.status != 200
+        serverstats['gets'] += 1
+        if failed:
+            serverstats['errors'] += 1
+        try:
+            self.send_response(answer.status)
+            self.send_header('Content-type', answer.content_type)
+            self.send_header('Content-Length', str(len(answer.content)))
+            if answer.cache:
+                self.send_header('Cache-Control', answer.cache)
+            self.end_headers()
+            self.wfile.write(answer.content)
+        except OSError as e:
+            log.debug(f"Error sending the answer: {e}")
+
+    def stream_events(self):
+        """Server-Sent Events for real-time updates of the page"""
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.send_header('Cache-Control', 'no-cache')
+        self.send_header('Connection', 'keep-alive')
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.end_headers()
+        events = queue.Queue()
+        sse_clients.append(events)
+        log.info(f"SSE: New client connected, total clients: {len(sse_clients)}")
+        try:
+            self.wfile.write(b'event: connected\ndata: {"status": "connected"}\n\n')
+            self.wfile.flush()
+            while running:
+                try:
+                    event = events.get(timeout=1.0)
+                    self.wfile.write(f'event: {event["type"]}\ndata: {json.dumps(event["data"])}\n\n'.encode('utf-8'))
+                except queue.Empty:
+                    self.wfile.write(b': keepalive\n\n')    # Also shows whether the page is still there
+                self.wfile.flush()
+        except OSError:
+            log.info("SSE: Client disconnected")
+        finally:
+            sse_clients.remove(events)
+            log.info(f"SSE: Client removed, remaining clients: {len(sse_clients)}")
+
 def restore_queue():
     """ Go on with the queue of the last run, and keep it from now on """
     data = find_datapath()
@@ -1301,37 +1281,53 @@ def restore_queue():
         log.info("To keep the queue when the container is replaced, add -v tinysonos:%s to the docker run command." % data)
     controller.restore(queue_memory.load(), queue_memory, missing=zone_missing)
     queue_memory.start()
-    if last_zone:
-        threading.Thread(target=look_for_zone, name="LookForZone", daemon=True).start()
+    if last_zone or controller.needs_speaker():
+        threading.Thread(target=look_for_speakers, name="LookForSpeakers", daemon=True).start()
 
 def has_leader(speaker):
     """ True if the speaker that led the room in the last run is in this group """
     return any(member.uid == last_zone[0] for member in speaker.group.members)
 
-def look_for_zone(patience=600, interval=15):
+def look_for_first_speaker():
+    """ Nothing answered yet: use the room of the last run, or else any other. The controller decides. """
+    found = find_zone(last_zone)
+    if found:
+        controller.zone_found(found)
+    else:
+        found = find_coordinator()
+        if found:
+            controller.speaker_found(found)
+
+def look_for_speakers(patience=600, interval=15):
     """
     Return to the room of the last run if its speakers start later than
-    TinySonos, e.g. after a power cut. Any of them will do at first.
+    TinySonos, e.g. after a power cut. Any of them will do at first. If there
+    is no speaker at all, look for as long as it takes.
     """
     try:    # In this thread, because it can ask the speaker, and the page must not wait for that
-        if not zone_missing and has_leader(sonos):
+        if last_zone and not zone_missing and has_leader(sonos):
             return
     except Exception as e:
         log.debug(f"Error looking at the speakers of the last run: {e}")
-    log.info("Not all speakers of the last run answer yet, looking for them")
+    if last_zone:
+        log.info("Not all speakers of the last run answer yet, looking for them")
     until = time.monotonic() + patience
-    while time.monotonic() < until:
+    while controller.needs_speaker() or time.monotonic() < until:
         time.sleep(interval)
-        if not controller.looks_for_zone():
-            return
         try:
+            if controller.needs_speaker():
+                until = time.monotonic() + patience     # The others need time from when the first one is there
+                look_for_first_speaker()
+                continue
+            if not controller.looks_for_zone():
+                return
             found = find_zone(last_zone)
             if found:
                 controller.zone_found(found)
                 if has_leader(found):
                     return
         except Exception as e:
-            log.debug(f"Error looking for the speakers of the last run: {e}")
+            log.debug(f"Error looking for speakers: {e}")
 
 # Threads
 
@@ -1356,32 +1352,28 @@ def api(port):
     """
     API Server - Thread to listen for commands on port 
     """
-    global running
     log.info("Started API server thread on %d", port)
 
     with ThreadingHTTPServer(('', port), apihandler) as server:
         try:
-            # server.serve_forever()
             while running:
                 server.handle_request()
-        except:
-            log.debug('CANCEL')
+        except Exception as e:
+            log.error(f"API server stopped: {e}")
     log.info('api Exit')
 
 def media(port):
     """
-    Media Server - Thread to listening for requests 
+    Media Server - Thread to listen for requests 
     """
-    global running
     log.info("Started Media server thread on %d", port)
 
     with ThreadingHTTPServer(('', port), mediahandler) as server:
         try:
-            # server.serve_forever()
             while running:
                 server.handle_request()
-        except:
-            log.debug('CANCEL')
+        except Exception as e:
+            log.error(f"Media server stopped: {e}")
     log.info('media Exit')
 
 # MAIN Thread

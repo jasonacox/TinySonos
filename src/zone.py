@@ -18,6 +18,8 @@ log = logging.getLogger(__name__)
 
 def reachable(speaker, timeout: float = 2.0) -> bool:
     """True if the speaker accepts connections (SoCo calls can block for 20 s)."""
+    if speaker.ip_address is None:
+        return False    # See NoSpeaker
     try:
         socket.create_connection((speaker.ip_address, 1400), timeout=timeout).close()
         return True

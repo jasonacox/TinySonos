@@ -458,12 +458,6 @@ Credits:
                     if (data.repeat) repeatIcon.classList.add('active'); else repeatIcon.classList.remove('active');
                 }
             }
-            // Update volume
-            const volEl = document.getElementById('volume');
-            if (volEl) volEl.textContent = data.volume;
-            const volSliderEl = document.getElementById('volume-slider');
-            if (volSliderEl) volSliderEl.value = data.volume;
-            currentZone = data.zone;
         });
         
         eventSource.addEventListener('volume_changed', (e) => {
@@ -853,9 +847,9 @@ Credits:
             currentZone = data.zone;
 
             const volEl = document.getElementById('volume');
-            if (volEl) volEl.textContent = data.volume;
+            if (volEl) volEl.textContent = data.volume === null ? '-' : data.volume;
             const volSliderEl = document.getElementById('volume-slider');
-            if (volSliderEl) volSliderEl.value = data.volume;
+            if (volSliderEl) volSliderEl.value = data.volume || 0;
             
         } catch (error) {
             handleApiError(error, 'Get state');
@@ -873,6 +867,7 @@ Credits:
         const stateResponse = await fetch(getApiUrl('state'));
         const stateData = await stateResponse.json();
         const mainVolume = stateData.volume || 0;
+        currentZone = stateData.zone;
         
         let table = "<table style='margin-left: 10px;'>";
 

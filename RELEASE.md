@@ -4,6 +4,15 @@
 
 Ideas in rough order. Suggestions and pull requests are welcome.
 
+### Next: Protect the API
+Today, another website that is open in a browser on your network can control playback, for example change the volume or clear the queue. Playlists and music files are protected already.
+
+- [ ] Only the TinySonos page can control playback, not other websites
+- [ ] A protected way in for scripts and home automation, such as an access key
+- [ ] Examples for scripts in [API.md](API.md)
+
+**This will change the API:** scripts that use addresses like `/pause` will need the key. It gets a release of its own, with instructions.
+
 ### Later
 - [ ] Sleep timer
 - [ ] Preload the next song in Sonos, for no gap at all
@@ -11,11 +20,27 @@ Ideas in rough order. Suggestions and pull requests are welcome.
 
 ### Under Consideration
 - [ ] Move the web server to FastAPI, with generated API documentation
-- [ ] Optional password for the web page and the rest of the API
+- [ ] Optional password for the web page
 
 ---
 
-## v0.8.0 - Keep the Queue (Current)
+## v0.8.1 - Cleanup (Current)
+
+### ✨ Better
+- **TinySonos starts without a speaker.** The page opens and says that it is looking for the speakers. Before, TinySonos ended, so a new user only saw a page that did not open. What you add meanwhile plays as soon as a speaker is found. After a restart, music that waits only starts in the room where it was, unless you pick another one.
+- **It also waits for the network**, for example if this computer starts faster than the router after a power cut.
+- **The page says what to do** if it finds no speaker, and the message no longer covers the buttons at the top.
+
+### 🔧 Under the Hood
+- **Python 3.13 in the container.** Python 3.10 does not get security fixes any more. It still works if you run TinySonos without Docker.
+- **The same packages in every build.** `requirements.txt` has exact versions, the ones of v0.8.0. Those for the tests moved to `requirements-dev.txt` and are not in the container any more.
+- The API has one function for each address instead of a very long one. Addresses that do not exist now get the status `404`, and errors of a speaker `500` instead of a closed connection. A volume that does not exist, such as `/volume/abc`, returns an error instead of "OK".
+- [AGENTS.md](AGENTS.md) starts with the principles for every change.
+- Removed two old test pages, `/old.html` and `/test.html`.
+
+---
+
+## v0.8.0 - Keep the Queue
 
 ### ✨ New
 - **The queue stays** when TinySonos is restarted or updated, with the current song, repeat and shuffle. Pages that are open just go on.

@@ -8,7 +8,7 @@ const wait = ms => new Promise(done => setTimeout(done, ms || 0));
 function open(answers, photo) {
     const waits = [], location = {reloads: 0, reload() { this.reloads++; }};
     const later = (action, ms) => { waits.push(ms); return setTimeout(action, ms === 4000 ? 40 : ms); };
-    const ticks = [];
+    const ticks = [], styles = {};
     const canvas = {getContext: () => ({drawImage() {}}), toBlob(done, type) { done({type: type, width: this.width, height: this.height, size: 9}); }};
     const elements = {}, listeners = {}, posts = [], gets = [], sent = [];
     const element = id => {
@@ -34,7 +34,7 @@ function open(answers, photo) {
     $('sheet').hidden = $('pin').hidden = $('wall').hidden = true;
     const sandbox = {
         console: {error() {}, log() {}}, setTimeout: later, clearTimeout, setInterval(action) { ticks.push(action); }, location: location, document: {
-            getElementById: $, hidden: false, documentElement: {style: {setProperty() {}, removeProperty() {}}},
+            getElementById: $, hidden: false, documentElement: {style: {setProperty(name, value) { styles[name] = value; }, removeProperty() {}}},
             addEventListener: (name, action) => { listeners[name] = action; }, createElement: name => name === 'canvas' ? canvas : element(), querySelectorAll: () => []
         },
         EventSource: function () { this.addEventListener = () => {}; },
@@ -82,7 +82,8 @@ function open(answers, photo) {
         $(id).listeners.change({target: {files: files, value: 'x'}});
         await wait(20);
     };
-    return {waits, location, tick: count => { while (count--) ticks.forEach(action => action()); return wait(5); }, $, posts, gets, sent, drop, pick, tap, sheet: () => $('sheet').hidden ? '' : $('sheet-body').innerHTML,
+    Object.defineProperty($('banner'), 'offsetHeight', {get() { return this.hidden ? 0 : 50; }});
+    return {styles, waits, location, tick: count => { while (count--) ticks.forEach(action => action()); return wait(5); }, $, posts, gets, sent, drop, pick, tap, sheet: () => $('sheet').hidden ? '' : $('sheet-body').innerHTML,
             message: () => $('toast').firstElementChild.textContent, busy: () => $('sheet-body').classList.contains('busy'),
             submit: name => { $('name').value = name; $('name-form').listeners.submit({preventDefault() {}}); return wait(5); },
             enter: async digits => { for (const digit of digits) await tap('', {digit: digit}); await tap('pin-ok'); }};
@@ -321,7 +322,9 @@ const tests = {
         assert.ok(page.sheet().includes('1 song added<'));
     },
     async 'an upload keeps the PIN and the page'() {
-        const options = {uploads: true, pin: '2468', upload: () => wait(60).then(() => ({result: 'added', path: 'p'})), version: '1'};
+        let finish;
+        const uploaded = new Promise(resolve => { finish = () => resolve({result: 'added', path: 'p'}); });
+        const options = {uploads: true, pin: '2468', upload: () => uploaded, version: '1'};
         const page = open(server(options));
         await wait(20);
         await page.drop([file('a.mp3', 1)]);
@@ -331,7 +334,8 @@ const tests = {
         await page.tick(400);
         assert.ok(page.gets.filter(url => url === '/stats').length > 1 && !page.$('upload-status').hidden);
         assert.strictEqual(page.location.reloads, 0);
-        await wait(80);
+        finish();
+        await wait(20);
         assert.ok(kept() > before + 1);
         await page.tick(400);
         assert.ok(page.location.reloads > 0);
@@ -405,6 +409,53 @@ const tests = {
         assert.strictEqual(page.posts.length + page.sent.length, 0);
         await page.tap('open-more');
         assert.ok(page.sheet().includes('Mounted :ro.') && page.sheet().includes('In Plex.'));
+    },
+    async 'without a speaker the page says what to do'() {
+        let zone = null, found = {}, volume = null, waiting = false;
+        const known = server({}), page = open(url => url === '/state' ? {state: 'STOPPED', zone: zone, volume: volume, waiting: waiting} :
+            url === '/speakers' ? found : url === '/current' ? (volume === null ? {} : {uri: ''}) : known(url));
+        await wait(20);
+        const refresh = async () => { await page.tick(30); await wait(20); };
+        await page.tick(12);
+        await wait(20);
+        assert.strictEqual(page.styles['--banner'], '50px');
+        const asked = () => page.gets.filter(url => url === '/speakers').length, first = asked();
+        await page.tick(24);     // Without this, the rooms are looked up once a minute
+        assert.ok(asked() > first);
+        assert.ok(!page.$('banner').hidden && /^No speakers found yet/.test(page.$('banner').textContent), page.$('banner').textContent);
+        assert.strictEqual(String(page.$('volume').value), '0');
+        assert.ok(!/starts/.test(page.$('banner').textContent));
+        waiting = true;
+        await page.tick(18);
+        await wait(20);
+        await page.tick(3);
+        await wait(20);
+        assert.ok(/The music starts when your speaker is found/.test(page.$('banner').textContent), page.$('banner').textContent);
+        found = {Kitchen: {ip: '1', state: false, volume: 9}};
+        await refresh();
+        assert.ok(/choose it in Rooms/.test(page.$('banner').textContent));
+        zone = '1'; volume = 20; found.Kitchen.state = true;
+        const before = asked();
+        await page.tick(3);
+        await wait(20);
+        assert.strictEqual(page.styles['--banner'], '0px');
+        assert.ok(page.$('banner').hidden && page.$('where').innerHTML.includes('Kitchen'));
+        assert.strictEqual(page.$('volume').value, 20);
+        assert.ok(asked() > before);
+        volume = null;      // It is away later on
+        await refresh();
+        assert.ok(/^The speakers are not answering/.test(page.$('banner').textContent) && page.$('volume').value === 20);
+    },
+    async 'a late answer does not bring the banner back'() {
+        let away = true;
+        const known = server({}), page = open(url => url === '/queuedepth' ? wait(40).then(() => ({queuedepth: 0})) :
+            url === '/current' ? (away ? {} : {uri: ''}) : known(url));
+        await wait(20);
+        await page.tick(6);
+        away = false;
+        await page.tick(3);
+        await wait(80);
+        assert.ok(page.gets.includes('/queuedepth') && page.$('banner').hidden);
     },
     async 'nothing is offered that can not be saved'() {
         const page = open(server({editing: false}));

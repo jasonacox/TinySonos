@@ -5,14 +5,23 @@ soco.discover() returns None (not an empty set) when no speakers answer,
 so callers must not wrap it in list() directly.
 """
 
-import logging
 from typing import Callable, Iterable, List, Optional
 
+import requests
 import soco
 
 from src import zone
 
-log = logging.getLogger(__name__)
+
+class NoSpeaker:
+    """
+    Takes the place of the speaker until one is found. To the rest of the
+    program, it is a speaker that does not answer.
+    """
+    ip_address = uid = None
+
+    def __getattr__(self, name):
+        raise requests.exceptions.ConnectionError("No speaker was found yet")
 
 
 def discover_speakers(discover: Callable = soco.discover) -> List:
@@ -28,10 +37,7 @@ def _coordinator(speaker) -> Optional[object]:
 
 def find_coordinator(discover: Callable = soco.discover) -> Optional[object]:
     """Return the group coordinator of the first discovered speaker that has one, or None."""
-    coordinator = next(filter(None, map(_coordinator, discover_speakers(discover))), None)
-    if coordinator is None:
-        log.warning("No Sonos speakers found on the network")
-    return coordinator
+    return next(filter(None, map(_coordinator, discover_speakers(discover))), None)
 
 
 def find_zone(uids: Iterable[str], discover: Callable = soco.discover) -> Optional[object]:

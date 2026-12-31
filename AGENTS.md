@@ -4,22 +4,27 @@ This document provides guidelines for AI assistants (Claude, GPT, etc.) contribu
 
 ---
 
-## Project Philosophy
+## Principles
 
-### Core Principles
+Every change, by a person or an AI, has to meet these. If two of them conflict, the one higher up wins.
 
-1. **Reliability Over Features** - Skip-free playback is non-negotiable
-2. **Single Responsibility** - Each component has one clear purpose
-3. **Backward Compatibility** - Feature flags enable safe rollback
-4. **Observable Behavior** - Extensive logging and statistics
-5. **Users First** - Playing music should be easy and intuitive for everyone in the house. If a change makes it harder or more confusing to use, it has failed, however good the code is. Respond to every tap, and when something goes wrong, say what happened in plain words and what to do next
+1. **UX first.** Everything is made for the person who uses it, and is intuitive: someone who never saw TinySonos can play music from a tablet or a kitchen screen without instructions. Defaults are sensible, every tap gets a response, and when something goes wrong, the page says so in plain words, and what to do. If following another principle makes TinySonos hard or confusing to use, we have failed.
+2. **Reliable and thread safe.** Music that plays without a skip is the point of TinySonos. Speakers disappear, networks fail and containers are killed at any moment: plan for it. Only the controller thread changes the queue and playback; everything else sends it a command. Prevent race conditions by design, not with a delay.
+3. **Moves the project forward.** A change fixes a real problem or adds something that people at home will use. TinySonos is a jukebox for Sonos that is easy to install, needs no other program, and works well on a tablet or a kitchen screen. If a change does not serve that, leave it out, however clever it is.
+4. **As simple as possible.** Choose the smallest solution that solves the whole problem. Use what is there before adding a function, a setting, a thread or a dependency. Keep one way of doing something: remove what a change replaces.
+5. **Solid engineering.** Find the cause instead of hiding the symptom. Handle errors where something useful can be done about them. Every fix and feature has a test that fails without it. Leave no known problem, TODO or unused code behind.
+6. **Nothing breaks for people who update.** Their addresses, settings and files keep working. If a break is worth it, a maintainer decides, it gets a release of its own, and the release notes say what to do.
+7. **Follows this file.** A pull request that does not is changed, or this file is changed first, with the reason.
 
-### Development Mantras
+### Before You Start
 
-- "Make it work, make it right, make it fast" - in that order
-- "If it's not tested, it's broken"
-- "Race conditions are eliminated, not mitigated"
-- "Sonos hardware is unreliable, plan accordingly"
+Answer these in the pull request, in a sentence or two each:
+
+- What problem does it solve, and for whom?
+- How will they notice it and use it, without being told?
+- What is the simplest way to solve it, and why is anything more needed?
+- What happens if a speaker, the network or TinySonos itself stops in the middle of it?
+- What could it break for someone who updates?
 
 ---
 
@@ -86,6 +91,7 @@ TinySonos/
 ├── src/
 │   ├── controller.py   # Playback controller (single thread)
 │   ├── zone.py         # Zone keeper (missing and moved speakers)
+│   ├── discovery.py    # Finds speakers, and stands in for one until then
 │   ├── search.py       # Song search
 │   ├── library.py      # Reads the music folder
 │   ├── playlists.py    # Reads M3U files, keeps the playlists made in the page
@@ -113,8 +119,9 @@ TinySonos/
 - HTTP request handling
 - SSE event broadcasting
 - Static file serving
-- Feature flag management
-- **NEVER** direct Sonos manipulation (use adapter)
+- One function for each `GET` address; what changes files is a `POST` request
+- Looks for speakers in the background until one is found
+- **NEVER** direct Sonos playback (use adapter)
 
 **controller.py:**
 - Command processing
@@ -208,12 +215,12 @@ self.sonos.play_uri(song['path'])  # Can fail!
 ```python
 # ✅ GOOD - Actionable error
 return json.dumps({
-    "error": "Album not found in database",
+    "Error": "Album not found in database",
     "album_id": album_id
 })
 
 # ❌ BAD - Cryptic
-return json.dumps({"error": "Error"})
+return json.dumps({"Error": "Error"})
 ```
 
 ### Threading
@@ -372,7 +379,7 @@ controller = PlaybackController(sonos=real_sonos, ...)  # Brittle!
 
 ```python
 # Test that endpoint routes to adapter correctly
-response = requests.get('http://localhost:8000/next')
+response = requests.get('http://localhost:8001/next')
 assert response.json()['Response'] == 'OK'
 # Check command was queued
 assert controller.command_queue.qsize() > 0
@@ -434,38 +441,6 @@ musicqueue.extend(songs)
 ```
 
 **Fix:** Check if queue was empty and auto-start.
-
----
-
-## Feature Flag Pattern
-
-### Adding New Features
-
-**Always add feature flags for major changes:**
-
-```python
-# In server.py
-USE_NEW_FEATURE = os.getenv('USE_NEW_FEATURE', 'false').lower() == 'true'
-
-# Dual code paths
-if USE_NEW_FEATURE:
-    new_implementation()
-else:
-    legacy_implementation()
-```
-
-**Benefits:**
-- Instant rollback capability
-- A/B testing
-- Gradual rollout
-- Risk mitigation
-
-### Feature Flag Lifecycle
-
-1. **Development:** Default `false`
-2. **Testing:** Manually enable with env var
-3. **Beta:** Default `true`, but can disable
-4. **Stable:** Remove flag, delete legacy code
 
 ---
 
@@ -557,12 +532,7 @@ logging.basicConfig(level=logging.DEBUG)
 
 ```bash
 # Check controller health
-curl http://localhost:8000/stats
-{
-    "commands_processed": 150,
-    "auto_plays": 45,
-    "state": "PLAYING"
-}
+curl http://localhost:8001/stats
 ```
 
 ### Monitor SSE Events
@@ -599,8 +569,7 @@ test: Add tests for queue management
 
 ### Branch Strategy
 
-- `main` - Stable releases
-- `dev` - Integration branch
+- `main` - What the next release is made from. Every change gets there with a pull request.
 - `feature/*` - New features
 - `fix/*` - Bug fixes
 
@@ -632,25 +601,29 @@ test: Add tests for queue management
 5. Think about frontend implications
 
 **When adding features:**
-1. Add feature flag if significant
-2. Update API.md documentation
-3. Update RELEASE.md changelog
-4. Add logging at appropriate levels
-5. Consider monitoring/stats
+1. Check it against the [principles](#principles) first
+2. Add tests, also for what happens when something fails
+3. Update API.md documentation
+4. Update RELEASE.md changelog
+5. Add logging at appropriate levels
 
 **When fixing bugs:**
 1. Identify root cause (race condition? state mismatch? Sonos issue?)
 2. Fix in appropriate layer (controller for state, adapter for API)
 3. Add logging to prevent recurrence
-4. Test both feature flag states
+4. Add a test that fails without the fix
 5. Document the fix
 
 ### Code Review Checklist
 
 Before suggesting code changes, verify:
 
+- [ ] It is intuitive for the person who uses it, also when something goes wrong
+- [ ] It moves the project forward, and nothing simpler would do
 - [ ] No race conditions introduced
-- [ ] Backward compatible (or feature-flagged)
+- [ ] Nothing breaks for people who update
+- [ ] Tests fail without it
+- [ ] Nothing is left for later, and nothing unused is left behind
 - [ ] Proper error handling
 - [ ] Appropriate logging
 - [ ] SSE events sent when state changes
@@ -672,13 +645,14 @@ Give the reviewer this prompt, plus one or two questions about the riskiest part
 
 > Review TinySonos #N at commit SHA against AGENTS.md. Assume it has at least one serious bug and try to prove it. Don't summarize or praise it. Answer each question that applies with a failing test, a command and its output, or "tried X, could not break it":
 >
-> 1. **Playback**: can music stop, skip, repeat, leave a gap or go silent without the page showing it, when a speaker drops out, rejoins, is muted or reports a stale state?
-> 2. **Threads**: does anything change the queue or player state outside the command queue?
-> 3. **Compatibility**: does any existing endpoint, SSE event or setting change?
-> 4. **Input**: what happens with missing media, odd file names, and a request from another device on the network?
-> 5. **Tests**: break the new code on purpose. Does a test fail? Could any test fail just because the machine is slow?
-> 6. **Scope**: what could be removed without losing the feature or fix?
-> 7. **Ease of use**: use the change as someone who just wants to play music, on a phone, tablet and computer. Is anything confusing, surprising or harder than before? Does each error say what to do next?
+> 1. **UX**: would someone who never saw TinySonos understand it, on a tablet and in a phone-width window? Is anything harder or more surprising to use than before? What do they see when it fails?
+> 2. **Playback**: can music stop, skip, repeat, leave a gap or go silent without the page showing it, when a speaker drops out, rejoins, is muted or reports a stale state?
+> 3. **Threads**: does anything change the queue or player state outside the command queue?
+> 4. **Compatibility**: does any existing endpoint, SSE event or setting change?
+> 5. **Input**: what happens with missing media, odd file names, and a request from another device on the network?
+> 6. **Tests**: break the new code on purpose. Does a test fail? Could any test fail just because the machine is slow?
+> 7. **Scope**: does it solve a real problem for people who use TinySonos? What could be simpler, or be removed without losing the feature or fix?
+> 8. **Principles**: which principle of AGENTS.md does it break?
 >
 > Report only findings you reproduced, each with file, line, severity and a fix. List anything you could not test, such as behavior on real speakers. End with **Approve** or **Request changes**.
 
@@ -717,7 +691,7 @@ When analyzing the code:
 2. Does this need UI update? → Send SSE event
 3. Can Sonos fail here? → Add try/except
 4. Is this a critical path? → Add extensive logging
-5. Does this change behavior? → Add feature flag
+5. Does this change behavior? → See "Nothing breaks for people who update"
 6. Will users notice delay? → Optimize or make async
 
 ---
@@ -741,8 +715,7 @@ When analyzing the code:
 2. Proposed command-queue pattern
 3. Implemented controller with single-threaded processing
 4. Added monitoring thread for auto-play
-5. Integrated with feature flag for safety
-6. Enhanced with "supreme master" takeover mode
+5. Enhanced with "supreme master" takeover mode
 
 ### Key Decisions
 
@@ -755,11 +728,6 @@ When analyzing the code:
 - Matches original jukebox frequency
 - Catches song endings reliably
 - Overhead is negligible
-
-**Feature flag:**
-- Allows instant rollback
-- De-risks deployment
-- Enables gradual migration
 
 **Internal state tracking:**
 - Sonos hardware state is unreliable
@@ -818,22 +786,11 @@ When analyzing the code:
 
 ## Final Thoughts
 
-### The TinySonos Way
-
-1. **Reliability First** - Skip-free playback is the entire point
-2. **Trust Internal State** - Sonos hardware lies, believe the controller
-3. **Serialize Operations** - Command queue eliminates races
-4. **Monitor Aggressively** - Poll frequently, catch everything
-5. **Fail Gracefully** - Sonos will fail, handle it elegantly
-6. **Stay Observable** - Log everything, expose stats
-7. **Keep It Simple** - Complexity is the enemy of reliability
-
 ### When In Doubt
 
 - Add more logging
 - Check the command queue
 - Trust the controller state
-- Test with feature flag both ways
 - Read the Sonos docs again (they're often wrong)
 - Remember: it's probably a race condition
 

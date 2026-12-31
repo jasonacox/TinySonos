@@ -267,23 +267,21 @@ Get current track location and state (includes sonos_state).
 **Note:** `state` is TinySonos controller state, `sonos_state` is actual Sonos hardware state. When they differ, an external source (Alexa, Apple Music) is controlling the speaker.
 
 #### GET /state
-Get playback state and queue information.
+Get the playback state and settings.
 
 **Response:**
 ```json
 {
     "state": "PLAYING",
+    "zone": "10.0.1.100",
     "repeat": false,
     "shuffle": false,
-    "queue_depth": 5
+    "volume": 25,
+    "waiting": false
 }
 ```
 
-**States:**
-- `PLAYING` - Actively playing music
-- `PAUSED_PLAYBACK` - Paused
-- `STOPPED` - Stopped
-- `TRANSITIONING` - Brief state during song changes
+`state` is `PLAYING`, `PAUSED` or `STOPPED`. It is also `PLAYING` while the queue waits for a speaker. `zone` and `volume` are `null` until the first speaker is found. `waiting` is `true` if music starts by itself once a speaker is found; after a restart, once one of the last room is found.
 
 #### GET /queuedepth
 Get number of songs in queue.
@@ -394,7 +392,7 @@ Disconnect from current Sonos speaker.
 Set volume to specific level (0-100).
 
 **Parameters:**
-- `level` - Volume level (0-100)
+- `level` - Volume level (0-100), `up`, `down` or `mute`
 
 **Example:** `/volume/50`
 
@@ -402,6 +400,8 @@ Set volume to specific level (0-100).
 ```json
 {"Response": "OK"}
 ```
+
+Any other level changes nothing and returns an `Error`.
 
 #### GET /volumeup
 Increase volume by 1.
@@ -428,18 +428,17 @@ Get all songs in queue.
 
 **Response:**
 ```json
-{
-    "queue": [
-        {
-            "title": "Song 1",
-            "artist": "Artist 1",
-            "album": "Album 1",
-            "path": "http://...",
-            "duration": "0:03:45"
-        },
-        ...
-    ]
-}
+[
+    {
+        "qid": 1796084302001,
+        "title": "Song 1",
+        "artist": "Artist 1",
+        "album": "Album 1",
+        "path": "http://...",
+        "length": "3:45"
+    },
+    ...
+]
 ```
 
 #### GET /queue/clear
@@ -746,17 +745,17 @@ Get list of all Sonos speakers on network.
 **Response:**
 ```json
 {
-    "speakers": [
-        {
-            "name": "Living Room",
-            "ip": "10.0.1.100",
-            "coordinator": true,
-            "group": ["10.0.1.100", "10.0.1.101"]
-        },
-        ...
-    ]
+    "Living Room": {
+        "ip": "10.0.1.100",
+        "coordinator": true,
+        "state": true,
+        "volume": 25
+    },
+    ...
 }
 ```
+
+`coordinator` tells whether it leads its group, and `state` whether it is in the group that TinySonos uses.
 
 #### GET /setzone/{ip}
 Set active Sonos speaker/zone. The current song moves to the new zone and continues where it was; the previous zone stops. If the speaker does not answer, the response has an `Error` and nothing changes.
@@ -785,8 +784,10 @@ Join speaker to current group.
 
 **Response:**
 ```json
-{"Response": "OK"}
+{"Response": "Speaker Kitchen joined group"}
 ```
+
+If it did not work, `Response` starts with `Error`. Until the first speaker is found, this does the same as `/setzone/{ip}`.
 
 #### GET /speaker_unjoin/{ip}
 Remove speaker from group.
@@ -798,15 +799,17 @@ Remove speaker from group.
 
 **Response:**
 ```json
-{"Response": "OK"}
+{"Response": "Speaker Kitchen left group"}
 ```
+
+If it did not work, `Response` starts with `Error`.
 
 #### GET /speaker_vol/{ip}/{level}
 Set volume for specific speaker.
 
 **Parameters:**
 - `ip` - Speaker IP
-- `level` - Volume level (0-100)
+- `level` - Volume level (0-100), `up`, `down` or `mute`
 
 **Example:** `/speaker_vol/10.0.1.100/50`
 
@@ -814,6 +817,8 @@ Set volume for specific speaker.
 ```json
 {"Response": "OK"}
 ```
+
+Any other level changes nothing and returns an `Error`.
 
 ---
 
@@ -824,7 +829,7 @@ Toggle repeat mode.
 
 **Response:**
 ```json
-{"Response": "OK", "repeat": true}
+{"Response": "OK"}
 ```
 
 #### GET /toggle/shuffle
@@ -832,7 +837,7 @@ Toggle shuffle mode.
 
 **Response:**
 ```json
-{"Response": "OK", "shuffle": true}
+{"Response": "OK"}
 ```
 
 ---
@@ -878,7 +883,7 @@ Look for Sonos speakers again.
 {"Response": "OK", "zone": "10.0.1.100"}
 ```
 
-**Note:** The zone stays the same as long as it answers. If it does not, the music moves to another speaker. To reload the music database, use [/loaddb](#get-loaddb).
+**Note:** `zone` is `null` until the first speaker is found, and follows a moment after this answer; see [/state](#get-state). The zone stays the same as long as it answers. If it does not, the music moves to another speaker. To reload the music database, use [/loaddb](#get-loaddb).
 
 ---
 
@@ -1026,11 +1031,13 @@ Index mapping song keys to album IDs.
 
 ## Error Handling
 
-Endpoints return JSON, always with HTTP status `200`. Check the content for errors. For example, `/setzone/{ip}` returns:
+Endpoints return JSON with HTTP status `200`. Check the content for errors. For example, `/setzone/{ip}` returns:
 
 ```json
 {"Error": "10.0.1.100 does not answer"}
 ```
+
+Two answers are not JSON: an address that does not exist has the status `404`, and a request that failed, mostly because a speaker does not answer, has the status `500`. Changes with `POST` have [statuses of their own](#change-music).
 
 Commands such as `/play` and `/next` return `OK` when they are queued. Problems while carrying them out are in the server log.
 
@@ -1144,19 +1151,4 @@ Commands such as `/play` and `/next` return `OK` when they are queued. Problems 
 
 **Use Case:** Real-time UI updates without complex WebSocket handling
 
----
-
-## Future Enhancements
-
-### Planned Features
-- Enhanced queue management (reorder, remove by index)
-- Full event-driven updates (reduce polling)
-- Search API improvements
-- Artist browsing enhancements
-
-### Under Consideration
-- WebSocket support for bidirectional communication
-- GraphQL API
-- REST API versioning
-- Rate limiting
-- Authentication/authorization
+What is planned is in [RELEASE.md](RELEASE.md).

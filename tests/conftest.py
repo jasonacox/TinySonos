@@ -12,4 +12,4 @@ os.environ.setdefault('DATAPATH', tempfile.mkdtemp(prefix='tinysonos-test-'))
 os.environ.pop('TINYSONOS_CONTAINER', None)
 
 # At import, because test_controller_quick.py runs while pytest collects the tests
-src.zone.reachable = lambda speaker, timeout=2.0: speaker.online
+src.zone.reachable = lambda speaker, timeout=2.0: speaker.ip_address is not None and speaker.online
