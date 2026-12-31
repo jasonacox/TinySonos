@@ -8,7 +8,7 @@ This document provides guidelines for AI assistants (Claude, GPT, etc.) contribu
 
 Every change, by a person or an AI, has to meet these. If two of them conflict, the one higher up wins.
 
-1. **UX first.** Everything is made for the person who uses it, and is intuitive: someone who never saw TinySonos can play music from a tablet or a kitchen screen without instructions. When something goes wrong, the page says so in plain words, and what to do. If following another principle makes TinySonos hard or confusing to use, we have failed.
+1. **UX first.** Everything is made for the person who uses it, and is intuitive: someone who never saw TinySonos can play music from a tablet or a kitchen screen without instructions. Defaults are sensible, every tap gets a response, and when something goes wrong, the page says so in plain words, and what to do. If following another principle makes TinySonos hard or confusing to use, we have failed.
 2. **Reliable and thread safe.** Music that plays without a skip is the point of TinySonos. Speakers disappear, networks fail and containers are killed at any moment: plan for it. Only the controller thread changes the queue and playback; everything else sends it a command. Prevent race conditions by design, not with a delay.
 3. **Moves the project forward.** A change fixes a real problem or adds something that people at home will use. TinySonos is a jukebox for Sonos that is easy to install, needs no other program, and works well on a tablet or a kitchen screen. If a change does not serve that, leave it out, however clever it is.
 4. **As simple as possible.** Choose the smallest solution that solves the whole problem. Use what is there before adding a function, a setting, a thread or a dependency. Keep one way of doing something: remove what a change replaces.
@@ -645,7 +645,7 @@ Give the reviewer this prompt, plus one or two questions about the riskiest part
 
 > Review TinySonos #N at commit SHA against AGENTS.md. Assume it has at least one serious bug and try to prove it. Don't summarize or praise it. Answer each question that applies with a failing test, a command and its output, or "tried X, could not break it":
 >
-> 1. **UX**: would someone who never saw TinySonos understand it, on a tablet and a phone? What do they see when it fails?
+> 1. **UX**: would someone who never saw TinySonos understand it, on a tablet and in a phone-width window? Is anything harder or more surprising to use than before? What do they see when it fails?
 > 2. **Playback**: can music stop, skip, repeat, leave a gap or go silent without the page showing it, when a speaker drops out, rejoins, is muted or reports a stale state?
 > 3. **Threads**: does anything change the queue or player state outside the command queue?
 > 4. **Compatibility**: does any existing endpoint, SSE event or setting change?
